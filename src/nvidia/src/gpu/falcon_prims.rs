@@ -67,13 +67,20 @@ fn rmw<H: FalconHost>(h: &mut H, reg: u32, mask: u32, value: u32) -> Result<(), 
     h.write32(reg, (v & !mask) | (value & mask))
 }
 
-/// Polls `reg` until `(value & mask) == want`; `Err(TIMEOUT)` after `timeout_us` of 1 µs steps.
-fn poll<H: FalconHost>(
+/// Delay between register reads of the long waits (DMA queue, halt, scrubbing, BCR): `gpu_unlock`
+/// sleeps 50-100 us between polls, and a first live run that polled back to back stalled the falcon's
+/// DMA after 32 blocks. Short waits (the 150 us pre-reset wait) keep 1 us steps.
+pub const POLL_STEP_US: u32 = 50;
+
+/// Polls `reg` until `(value & mask) == want`, `step_us` apart; `Err(TIMEOUT)` once `timeout_us` of
+/// delay has been spent.
+fn poll_step<H: FalconHost>(
     h: &mut H,
     reg: u32,
     mask: u32,
     want: u32,
     timeout_us: u32,
+    step_us: u32,
 ) -> Result<(), NvStatus> {
     let mut waited = 0u32;
     loop {
@@ -83,19 +90,30 @@ fn poll<H: FalconHost>(
         if waited >= timeout_us {
             return Err(TIMEOUT);
         }
-        h.delay_us(1);
-        waited += 1;
+        h.delay_us(step_us);
+        waited += step_us;
     }
+}
+
+fn poll<H: FalconHost>(
+    h: &mut H,
+    reg: u32,
+    mask: u32,
+    want: u32,
+    timeout_us: u32,
+) -> Result<(), NvStatus> {
+    poll_step(h, reg, mask, want, timeout_us, POLL_STEP_US)
 }
 
 /// `kflcnPreResetWait_GA102`: wait up to 150 µs for `HWCFG2.RESET_READY`; a timeout is not an error.
 pub fn pre_reset_wait<H: FalconHost>(h: &mut H, e: &HsEngine) -> Result<(), NvStatus> {
-    match poll(
+    match poll_step(
         h,
         e.base + REG_HWCFG2,
         HWCFG2_RESET_READY,
         HWCFG2_RESET_READY,
         PRE_RESET_TIMEOUT_US,
+        1,
     ) {
         Err(t) if t == TIMEOUT => Ok(()),
         other => other,

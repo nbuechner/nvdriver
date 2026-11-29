@@ -99,6 +99,9 @@ const NOTE_GSP_STAGEA_TEARDOWN: u32 = 0x4753_000c;
 const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
 /// Where FWSEC got to: `(phase << 24) | ops_done` (phases in `FwsecTrace`).
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
+/// Falcon state at a FWSEC failure (read-only): DMATRFCMD, IRQSTAT, FBIF_CTL, TRANSCFG(0), DMACTL,
+/// CPUCTL, HWCFG2, and DMATRFCMD again after 20 ms.
+const NOTE_DIAG_BASE: u32 = 0x4753_0017;
 /// Boot ucode container: `(bootloader bytes)` or `0x8000_0000 | errno`.
 const NOTE_GSP_BOOTBIN: u32 = 0x4753_000e;
 /// Booter Load/Unload prepared: 1, or `0x8000_0000 | errno`.
@@ -874,6 +877,40 @@ fn booter_error_code(e: BooterError) -> u32 {
     }
 }
 
+/// Read-only snapshot of the GSP falcon after a failed FWSEC run.
+///
+/// # Safety
+/// `host` holds the GPU register lock.
+#[inline(never)]
+unsafe fn post_falcon_diagnostics(pci: *mut c_void, host: &mut KernelSequencerHost<'_>) {
+    let bad = 0xdead_dead;
+    let b = GSP_FALCON.base;
+    let regs = [
+        b + 0x118,                 // DMATRFCMD
+        b + 0x008,                 // IRQSTAT
+        GSP_FALCON.fbif_base + 0x24, // FBIF_CTL
+        GSP_FALCON.fbif_base,      // FBIF_TRANSCFG(0)
+        b + 0x10c,                 // DMACTL
+        b + 0x100,                 // CPUCTL
+        b + 0xf4,                  // HWCFG2
+    ];
+    let mut i = 0;
+    while i < regs.len() {
+        nv_rs_bringup_note(
+            pci,
+            NOTE_DIAG_BASE + i as u32,
+            host.read32(regs[i]).unwrap_or(bad),
+        );
+        i += 1;
+    }
+    nv_rs_os_busy_us(20_000);
+    nv_rs_bringup_note(
+        pci,
+        NOTE_DIAG_BASE + regs.len() as u32,
+        host.read32(b + 0x118).unwrap_or(bad),
+    );
+}
+
 /// Stage A of the staged bring-up (`fwsec_stage=1`): FWSEC-FRTS, record the WPR2 state, then the
 /// reference teardown (GSP reset + Booter Unload) and record the WPR2 state again. The first open then
 /// fails with `-ECANCELED`: this is an experiment, not a boot. Each step posts a note, so a hang or
@@ -906,6 +943,9 @@ unsafe fn run_stage_a(
         NOTE_GSP_STAGEA_TRACE,
         (trace.phase << 24) | (trace.ops_done & 0x00ff_ffff),
     );
+    if fw.is_err() {
+        post_falcon_diagnostics(pci, host);
+    }
     nv_rs_bringup_note(
         pci,
         NOTE_GSP_STAGEA_FWSEC,

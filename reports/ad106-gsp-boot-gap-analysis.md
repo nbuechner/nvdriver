@@ -222,3 +222,20 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
   next run names the step that timed out. Phases: 1 halt wait, 2 GFW/WPR2 reads, 3 pre-reset wait,
   4 engine reset, 5 scrubbing wait, 6 core switch, 7 FALCON_RM, 8 launch plan (ops_done = index of the failing
   step), 9 result checks.
+
+## Stage A, traced rerun: where FWSEC stalls
+
+- Note `47530016 = 0x08000085`: phase 8 (launch plan), 133 steps done. Step 133 is `PollDmaQueueNotFull` before
+  block 32 of the secure IMEM transfer, so the falcon accepted 32 DMA commands (8 KiB) and the queue never drained.
+  Everything before the DMA (preconditions, reset, scrubbing, core switch, FBIF setup) completed.
+- The kernel log has exactly one IOMMU event for the whole run: `AMD-Vi IO_PAGE_FAULT address=0xc6120000`, at the
+  moment `nvidia_rs` was unloaded and its DMA buffers freed. That address is block 32 of the FWSEC image buffer:
+  the fetch for block 32 was pending, not failing, until the mapping disappeared.
+- A comparison with gpu_unlock's HS launch (behavioural cross-check only) found the same register sequence and
+  command words, with one difference: it sleeps 50-100 us between polls, while this driver polled back to back.
+  Heavy PRI traffic during a falcon DMA is a plausible way to stall it (a hypothesis, not yet tested). The long
+  polls (DMA queue, halt wait, scrubbing, BCR) now step 50 us (`POLL_STEP_US`); the 150 us pre-reset wait keeps
+  1 us steps. This also makes the nominal timeouts real time (the earlier 4 s poll took ~13.6 s).
+- Failures now also post a read-only snapshot (notes `47530017..1e`): DMATRFCMD, IRQSTAT, FBIF_CTL, TRANSCFG(0),
+  DMACTL, CPUCTL, HWCFG2, and DMATRFCMD again 20 ms later (does the queue drain slowly?).
+- Not yet run on hardware with these two changes.
