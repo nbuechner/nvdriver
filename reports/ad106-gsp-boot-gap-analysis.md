@@ -362,3 +362,14 @@ note `47530040`. Not yet run on hardware.
   could also mean; FWSEC/Booter did DMA through the same path fine.
 - Consequence for the next stage: the real `msgq` protocol and the real RPC payloads are now the blocker, and the
   clean unload (`UNLOADING_GUEST_DRIVER` RPC then Booter Unload, which returned 0x88 without it) needs them too.
+
+## Stage B, run 6 (command-queue header written): GSP still silent
+
+- The command-queue header is now in shared memory and reads back as written (`47530060..64` = version 2.0, size
+  `0x40000`, msgSize `0x1000`, msgCount `0x3f`, entryOff `0x1000`).
+- GSP side unchanged: RISC-V CPUCTL `0x80` (active), no priv errors, LOGINIT still only our address word, status queue
+  header all zero (`msgqRxLink` check `-12`, i.e. nothing written yet), mailboxes 0.
+- So the missing command-queue header was not what kept GSP-RM quiet. Open: whether GSP-side DMA to sysmem works at all
+  (FWSEC/Booter/SEC2 DMA does; the GSP's own FBIF/transcfg is set up by GspRmBoot), whether GspRmBoot is stuck before
+  starting GSP-RM (e.g. ELF/signature handling), or whether GSP-RM waits for something the host sends first. The next
+  observation also counts non-zero dwords in all seven log buffers (notes 47530080..86).

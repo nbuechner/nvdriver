@@ -113,6 +113,8 @@ const NOTE_GSP_OBS_LOG: u32 = 0x4753_0051;
 const NOTE_GSP_OBS_CMDQ: u32 = 0x4753_0060;
 const NOTE_GSP_OBS_STATQ: u32 = 0x4753_0068;
 /// `msgqRxLink` check of the status-queue header: 0 = valid, else the reference's negative code.
+/// Per log buffer (LOGINIT, LOGINTR, LOGRM, LOGMNOC, LOGDBG, LOGROOT, LOGRMON): non-zero dwords in the first 256 bytes.
+const NOTE_GSP_OBS_ALLLOGS: u32 = 0x4753_0080;
 const NOTE_GSP_OBS_STATQ_LINK: u32 = 0x4753_0070;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
@@ -1105,6 +1107,19 @@ unsafe fn observe_gsp(pci: *mut c_void, dma: &mut LinuxDma, bm: &BootMem) {
     while i < 8 {
         nv_rs_bringup_note(pci, NOTE_GSP_OBS_LOG + i as u32, first[i]);
         i += 1;
+    }
+    // Every LibOS log buffer: non-zero dwords in its first 256 bytes (the self-address word counts as one).
+    let mut l = 0;
+    while l < BM_MAX_LOGS {
+        if bm.bufs[BM_LOGS + l].used
+            && dma
+                .read_backing(&bm.bufs[BM_LOGS + l].backing, 0, buf)
+                .is_ok()
+        {
+            let n = nz_dwords(buf, &mut first);
+            nv_rs_bringup_note(pci, NOTE_GSP_OBS_ALLLOGS + l as u32, n);
+        }
+        l += 1;
     }
     let offs = [CMDQ_OFF, STATQ_OFF];
     let ids = [NOTE_GSP_OBS_CMDQ, NOTE_GSP_OBS_STATQ];
