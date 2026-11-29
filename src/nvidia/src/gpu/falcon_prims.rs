@@ -23,6 +23,9 @@ pub const RESET_PROPAGATION_READS: u32 = 10;
 
 // Offsets relative to `HsEngine::base`.
 pub const REG_FALCON_RM: u32 = 0x84;
+pub const REG_FALCON_OS: u32 = 0x80;
+pub const REG_MAILBOX0: u32 = 0x40;
+pub const REG_MAILBOX1: u32 = 0x44;
 pub const REG_CPUCTL: u32 = 0x100;
 pub const REG_DMACTL: u32 = 0x10c;
 pub const REG_HWCFG2: u32 = 0xf4;
@@ -31,6 +34,7 @@ pub const REG_ENGINE: u32 = 0x3c0;
 // Relative to `HsEngine::fbif_base` and `HsEngine::falcon2_base`.
 pub const REG_FBIF_CTL: u32 = 0x24;
 pub const REG2_BCR_CTRL: u32 = 0x668;
+pub const REG2_RISCV_CPUCTL: u32 = 0x388;
 // Fields.
 pub const CPUCTL_STARTCPU: u32 = 1 << 1;
 pub const CPUCTL_HALTED: u32 = 1 << 4;
@@ -43,6 +47,11 @@ pub const ENGINE_RESET: u32 = 1;
 pub const FBIF_CTL_ALLOW_PHYS_NO_CTX: u32 = 1 << 7;
 pub const BCR_CTRL_VALID: u32 = 1;
 pub const BCR_CTRL_CORE_SELECT_RISCV: u32 = 1 << 4;
+pub const BCR_CTRL_BRFETCH: u32 = 1 << 8;
+/// `PRISCV_RISCV_CPUCTL.ACTIVE_STAT` (bit 7).
+pub const RISCV_CPUCTL_ACTIVE_STAT: u32 = 1 << 7;
+/// `INTERRUPT_PROCESSOR_SUSPENDED_VALUE` in the GSP mailbox0 (`kernel_gsp_tu102.c`).
+pub const INTERRUPT_PROCESSOR_SUSPENDED: u32 = 0x8000_0000;
 /// `NV_FUSE_OPT_FPF_{SEC2,GSP}_UCODE1_VERSION`.
 pub const FUSE_SEC2_UCODE1_VERSION: u32 = 0x0082_4140;
 pub const FUSE_GSP_UCODE1_VERSION: u32 = 0x0082_41c0;
@@ -148,6 +157,62 @@ pub fn reset<H: FalconHost>(
     wait_reset_finished(h, e, timeout_us)?;
     switch_to_falcon(h, e, timeout_us)?;
     h.write32(e.base + REG_FALCON_RM, chip_id0)
+}
+
+/// `kflcnRiscvProgramBcr_GA102(bBRFetch)`: `CORE_SELECT_RISCV | VALID | BRFETCH`.
+pub fn riscv_program_bcr<H: FalconHost>(
+    h: &mut H,
+    e: &HsEngine,
+    br_fetch: bool,
+) -> Result<(), NvStatus> {
+    let mut bcr = BCR_CTRL_CORE_SELECT_RISCV | BCR_CTRL_VALID;
+    if br_fetch {
+        bcr |= BCR_CTRL_BRFETCH;
+    }
+    h.write32(e.falcon2_base + REG2_BCR_CTRL, bcr)
+}
+
+/// `kflcnResetIntoRiscv_GA102`: reset, then select the RISC-V core with the BCR programmed for a
+/// boot-ROM fetch.
+pub fn reset_into_riscv<H: FalconHost>(
+    h: &mut H,
+    e: &HsEngine,
+    timeout_us: u32,
+) -> Result<(), NvStatus> {
+    pre_reset_wait(h, e)?;
+    reset_hw(h, e)?;
+    wait_reset_finished(h, e, timeout_us)?;
+    riscv_program_bcr(h, e, true)
+}
+
+/// `kflcnIsRiscvActive_GA102`.
+pub fn riscv_active<H: FalconHost>(h: &mut H, e: &HsEngine) -> Result<bool, NvStatus> {
+    Ok(h.read32(e.falcon2_base + REG2_RISCV_CPUCTL)? & RISCV_CPUCTL_ACTIVE_STAT != 0)
+}
+
+/// `_kgspIsProcessorSuspended`: `LIBOS_INTERRUPT_PROCESSOR_SUSPENDED` in the GSP mailbox0.
+pub fn processor_suspended<H: FalconHost>(h: &mut H, e: &HsEngine) -> Result<bool, NvStatus> {
+    Ok(h.read32(e.base + REG_MAILBOX0)? & INTERRUPT_PROCESSOR_SUSPENDED != 0)
+}
+
+/// `kgspProgramLibosBootArgsAddr_TU102`: the LibOS init-argument array address goes to the GSP
+/// mailboxes.
+pub fn program_libos_boot_args_addr<H: FalconHost>(
+    h: &mut H,
+    e: &HsEngine,
+    addr: u64,
+) -> Result<(), NvStatus> {
+    h.write32(e.base + REG_MAILBOX0, addr as u32)?;
+    h.write32(e.base + REG_MAILBOX1, (addr >> 32) as u32)
+}
+
+/// `kflcnRegWrite(NV_PFALCON_FALCON_OS, pRiscvDesc->appVersion)`.
+pub fn program_falcon_os<H: FalconHost>(
+    h: &mut H,
+    e: &HsEngine,
+    app_version: u32,
+) -> Result<(), NvStatus> {
+    h.write32(e.base + REG_FALCON_OS, app_version)
 }
 
 /// `kflcnDisableCtxReq_TU102`.
@@ -291,6 +356,11 @@ mod tests {
 
     // From `tools/oracle_gsp_hsfalcon.py` (real GA102/GA100 headers, the reference's DRF macros).
     const GOLDEN_REG_FALCON_RM: u32 = 0x84;
+    const GOLDEN_REG_FALCON_OS: u32 = 0x80;
+    const GOLDEN_REG2_RISCV_CPUCTL: u32 = 0x388;
+    const GOLDEN_RISCV_ACTIVE_STAT: u32 = 0x80;
+    const GOLDEN_BCR_CTRL_BRFETCH: u32 = 0x100;
+    const GOLDEN_BCR_PROGRAMMED: u32 = 0x111;
     const GOLDEN_REG_CPUCTL: u32 = 0x100;
     const GOLDEN_REG_DMACTL: u32 = 0x10c;
     const GOLDEN_REG_HWCFG2: u32 = 0xf4;
@@ -317,6 +387,14 @@ mod tests {
     #[test]
     fn constants_match_the_headers() {
         assert_eq!(REG_FALCON_RM, GOLDEN_REG_FALCON_RM);
+        assert_eq!(REG_FALCON_OS, GOLDEN_REG_FALCON_OS);
+        assert_eq!(REG2_RISCV_CPUCTL, GOLDEN_REG2_RISCV_CPUCTL);
+        assert_eq!(RISCV_CPUCTL_ACTIVE_STAT, GOLDEN_RISCV_ACTIVE_STAT);
+        assert_eq!(BCR_CTRL_BRFETCH, GOLDEN_BCR_CTRL_BRFETCH);
+        assert_eq!(
+            BCR_CTRL_CORE_SELECT_RISCV | BCR_CTRL_VALID | BCR_CTRL_BRFETCH,
+            GOLDEN_BCR_PROGRAMMED
+        );
         assert_eq!(REG_CPUCTL, GOLDEN_REG_CPUCTL);
         assert_eq!(REG_DMACTL, GOLDEN_REG_DMACTL);
         assert_eq!(REG_HWCFG2, GOLDEN_REG_HWCFG2);
@@ -671,5 +749,50 @@ mod tests {
         // Nothing past the failed poll was written: no PKC parameters, no start.
         assert!(!m.started);
         assert!(!m.writes.iter().any(|w| w.0 == GSP.falcon2_base + 0x210));
+    }
+    #[test]
+    fn reset_into_riscv_programs_the_bcr_after_the_reset() {
+        let mut m = Model::new(GSP.base);
+        reset_into_riscv(&mut m, &GSP, DEFAULT_TIMEOUT_US).unwrap();
+        let engine = GSP.base + REG_ENGINE;
+        let first_engine = m.writes.iter().position(|w| w.0 == engine).unwrap();
+        let bcr = m
+            .writes
+            .iter()
+            .position(|w| w.0 == GSP.falcon2_base + REG2_BCR_CTRL)
+            .unwrap();
+        assert!(first_engine < bcr);
+        // The BCR is the last write and selects RISC-V with BRFETCH; no FALCON_RM write.
+        assert_eq!(m.writes[bcr].1, 0x111);
+        assert_eq!(bcr, m.writes.len() - 1);
+        assert!(!m.writes.iter().any(|w| w.0 == GSP.base + REG_FALCON_RM));
+        riscv_program_bcr(&mut m, &GSP, false).unwrap();
+        assert_eq!(m.writes.last().unwrap().1, 0x11);
+    }
+
+    #[test]
+    fn riscv_state_and_boot_argument_registers() {
+        let mut m = Model::new(GSP.base);
+        assert_eq!(riscv_active(&mut m, &GSP), Ok(false));
+        m.regs.insert(
+            GSP.falcon2_base + REG2_RISCV_CPUCTL,
+            RISCV_CPUCTL_ACTIVE_STAT,
+        );
+        assert_eq!(riscv_active(&mut m, &GSP), Ok(true));
+        assert_eq!(processor_suspended(&mut m, &GSP), Ok(false));
+        m.regs
+            .insert(GSP.base + REG_MAILBOX0, INTERRUPT_PROCESSOR_SUSPENDED | 5);
+        assert_eq!(processor_suspended(&mut m, &GSP), Ok(true));
+        let mut m = Model::new(GSP.base);
+        program_libos_boot_args_addr(&mut m, &GSP, 0x7_1234_5000).unwrap();
+        program_falcon_os(&mut m, &GSP, 42).unwrap();
+        assert_eq!(
+            m.writes,
+            [
+                (GSP.base + REG_MAILBOX0, 0x1234_5000),
+                (GSP.base + REG_MAILBOX1, 7),
+                (GSP.base + REG_FALCON_OS, 42)
+            ]
+        );
     }
 }

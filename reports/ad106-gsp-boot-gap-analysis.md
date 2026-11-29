@@ -159,3 +159,20 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
   `gpu_unlock` does; AGENTS.md forbids resets only on geodd03's V100s), or a reboot.
 - The new live evidence needed before running anything: note `47530008` and the PROM read from the next
   first-open run (read-only), and `gpu_unlock` 3.0.0's handoff state after the pending reboot.
+
+## Booter and the complete normal-boot / teardown sequences (offline, model-tested)
+
+- `booter_run.rs` ports `kgspExecuteBooterLoad_TU102` (SEC2 reset, HS launch with the WPR-meta address in the
+  mailboxes, `mailbox0 != 0` is failure) and `kgspExecuteBooterUnloadIfNeeded_TU102` (skipped when WPR2 is
+  down; mailboxes `0xFF`; WPR2 must be down afterwards). `bootstrap_normal` follows `kgspBootstrap_TU102`:
+  FWSEC-FRTS (when `frtsOffset != 0`), `kflcnResetIntoRiscv_GA102` (BCR = `0x111`), LibOS-args mailboxes,
+  Booter Load, `FALCON_OS = appVersion`, then "RISC-V active or processor suspended". `teardown` = GSP reset +
+  Booter Unload. Model tests include **an FWSEC-only run undone by `teardown`, which takes WPR2 down again**
+  (no FLR needed in the model; on hardware this is what stage A of the plan relies on).
+- The WPR metadata now takes the bootloader code/data/manifest offsets from the GSP-RM boot ucode
+  descriptor (`monitorCodeOffset`, `monitorDataOffset`, `manifestOffset`) and `sizeOfBootloader` is the whole
+  `GspRmBoot` image (36,864 bytes on AD102). `RiscvUcodeDesc` parses the 84-byte V5 descriptor (real values:
+  manifest 0/2048, monitor data 2048/16384, monitor code 18432/10496, `appVersion` 0, `fbReservedSize`
+  36864). The kernel still passes zeros and the 64 KiB placeholder until the `gsp_boot_<chip>.bin`
+  container is loaded through `request_firmware` (next step).
+- Oracle: 60/60 register and field constants match the real headers.

@@ -18,6 +18,7 @@ pub mod ada_tensor_unlock;
 pub mod base_load;
 pub mod base_post_load;
 pub mod base_pre_init;
+pub mod booter_run;
 pub mod bus_stage;
 pub mod chip_arch;
 pub mod clock_assemble;

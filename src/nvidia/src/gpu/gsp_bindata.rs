@@ -164,6 +164,87 @@ pub struct BooterUcodeInfo {
     pub sig_index: u32,
 }
 
+/// `RM_RISCV_UCODE_DESC` (`rmRiscvUcode.h`) of the GSP-RM boot ucode, as stored in the `GspRmBoot`
+/// bindata. Version 5 descriptors are 84 bytes: the SMP/PLIC and debug-buffer fields of the C struct
+/// are not present in them and are not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RiscvUcodeDesc {
+    pub version: u32,
+    pub bootloader_offset: u32,
+    pub bootloader_size: u32,
+    pub bootloader_param_offset: u32,
+    pub bootloader_param_size: u32,
+    pub riscv_elf_offset: u32,
+    pub riscv_elf_size: u32,
+    /// `appVersion`, written to `FALCON_OS` after Booter Load.
+    pub app_version: u32,
+    pub manifest_offset: u32,
+    pub manifest_size: u32,
+    pub monitor_data_offset: u32,
+    pub monitor_data_size: u32,
+    pub monitor_code_offset: u32,
+    pub monitor_code_size: u32,
+    pub is_monitor_enabled: u32,
+    pub fb_reserved_size: u32,
+    pub signed_as_code: u32,
+}
+
+impl RiscvUcodeDesc {
+    pub const BYTES: usize = 84;
+
+    pub fn parse(b: &[u8]) -> Result<Self, NvStatus> {
+        if b.len() < Self::BYTES {
+            return Err(INVALID_DATA);
+        }
+        let f = |i: usize| le32(b, i * 4).ok_or(INVALID_DATA);
+        Ok(Self {
+            version: f(0)?,
+            bootloader_offset: f(1)?,
+            bootloader_size: f(2)?,
+            bootloader_param_offset: f(3)?,
+            bootloader_param_size: f(4)?,
+            riscv_elf_offset: f(5)?,
+            riscv_elf_size: f(6)?,
+            app_version: f(7)?,
+            manifest_offset: f(8)?,
+            manifest_size: f(9)?,
+            monitor_data_offset: f(10)?,
+            monitor_data_size: f(11)?,
+            monitor_code_offset: f(12)?,
+            monitor_code_size: f(13)?,
+            is_monitor_enabled: f(14)?,
+            // 15..=18 are the swbrom code/data offset+size pairs.
+            fb_reserved_size: f(19)?,
+            signed_as_code: f(20)?,
+        })
+    }
+
+    /// Every region must lie inside `image_len` bytes.
+    pub fn fits(&self, image_len: usize) -> bool {
+        let ok = |off: u32, size: u32| (off as u64 + size as u64) <= image_len as u64;
+        ok(self.bootloader_offset, self.bootloader_size)
+            && ok(self.bootloader_param_offset, self.bootloader_param_size)
+            && ok(self.manifest_offset, self.manifest_size)
+            && ok(self.monitor_data_offset, self.monitor_data_size)
+            && ok(self.monitor_code_offset, self.monitor_code_size)
+    }
+}
+
+/// The GSP-RM boot ucode image and descriptor (`kgspGetGspRmBootUcodeStorage_GA102`): the PROD
+/// entries unless `debug`. `sizeOfBootloader` in the WPR metadata is the image length.
+pub fn gsp_rm_boot_ucode<'a>(
+    bin: &BootBinContainer<'a>,
+    debug: bool,
+) -> Result<(&'a [u8], RiscvUcodeDesc), NvStatus> {
+    let v = Some(if debug { "DBG" } else { "PROD" });
+    let image = lookup(bin, "GspRmBoot", "UCODE_IMAGE", v)?;
+    let desc = RiscvUcodeDesc::parse(lookup(bin, "GspRmBoot", "UCODE_DESC", v)?)?;
+    if !desc.fits(image.len()) {
+        return Err(INVALID_DATA);
+    }
+    Ok((image, desc))
+}
+
 /// `FLCN_DMEM_VA_INVALID`.
 pub const FLCN_DMEM_VA_INVALID: u32 = 0xffff_ffff;
 
@@ -443,6 +524,61 @@ mod tests {
                 engine_id_mask: 1,
                 sig_index: 1,
             }
+        );
+    }
+
+    #[test]
+    fn gsp_rm_boot_descriptor_parses_the_real_ad102_values() {
+        // The 84-byte descriptor of the 620.73.04 AD102 PROD GspRmBoot ucode, as decoded from the
+        // extracted container (offsets only; no firmware bytes).
+        let words = [
+            5u32, 32768, 2176, 34944, 16, 0, 0, 0, 0, 2048, 2048, 16384, 18432, 10496, 1, 0, 0, 0,
+            0, 36864, 0,
+        ];
+        let d = RiscvUcodeDesc::parse(&u32s(&words)).unwrap();
+        assert_eq!(d.version, 5);
+        assert_eq!((d.manifest_offset, d.manifest_size), (0, 2048));
+        assert_eq!((d.monitor_data_offset, d.monitor_data_size), (2048, 16384));
+        assert_eq!((d.monitor_code_offset, d.monitor_code_size), (18432, 10496));
+        assert_eq!((d.bootloader_offset, d.bootloader_size), (32768, 2176));
+        assert_eq!(d.app_version, 0);
+        assert_eq!(d.fb_reserved_size, 36864);
+        assert!(d.fits(36864));
+        assert!(d.fits(34960));
+        assert!(!d.fits(34959)); // the bootloader parameters end at 34960
+        assert!(RiscvUcodeDesc::parse(&u32s(&words)[..83]).is_err());
+    }
+
+    #[test]
+    fn gsp_rm_boot_lookup_selects_prod_or_debug_and_checks_bounds() {
+        let words = [
+            5u32, 32768, 2176, 34944, 16, 0, 0, 7, 0, 2048, 2048, 16384, 18432, 10496, 1, 0, 0, 0,
+            0, 36864, 0,
+        ];
+        let img = std::vec![0xAAu8; 36864];
+        let dbg_img = std::vec![0xDDu8; 36864];
+        let e = [
+            ("GspRmBoot/UCODE_IMAGE_PROD", img.clone()),
+            ("GspRmBoot/UCODE_DESC_PROD", u32s(&words)),
+            ("GspRmBoot/UCODE_IMAGE_DBG", dbg_img),
+            ("GspRmBoot/UCODE_DESC_DBG", u32s(&words)),
+        ];
+        let b = container(&e);
+        let c = BootBinContainer::parse(&b).unwrap();
+        let (i, d) = gsp_rm_boot_ucode(&c, false).unwrap();
+        assert_eq!((i[0], d.app_version), (0xAA, 7));
+        assert_eq!(gsp_rm_boot_ucode(&c, true).unwrap().0[0], 0xDD);
+        // A descriptor pointing outside the image is rejected.
+        let short = [
+            ("GspRmBoot/UCODE_IMAGE_PROD", std::vec![0u8; 1000]),
+            ("GspRmBoot/UCODE_DESC_PROD", u32s(&words)),
+        ];
+        let b = container(&short);
+        let c = BootBinContainer::parse(&b).unwrap();
+        assert_eq!(gsp_rm_boot_ucode(&c, false), Err(INVALID_DATA));
+        assert_eq!(
+            gsp_rm_boot_ucode(&BootBinContainer::parse(&container(&[])).unwrap(), false),
+            Err(NvStatus::NOT_SUPPORTED)
         );
     }
 
