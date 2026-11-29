@@ -1678,8 +1678,8 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
                 AdaUnlockStatus::AlreadyUnlocked => unsafe {
                     nv_rs_ada_tensor_unlock_log(gpu_id, 2, 0, 0, 0);
                 },
-                AdaUnlockStatus::PlmLocked { plm } => unsafe {
-                    nv_rs_ada_tensor_unlock_log(gpu_id, 3, plm, 0, 0);
+                AdaUnlockStatus::PlmLocked { plm, ss0, ss1 } => unsafe {
+                    nv_rs_ada_tensor_unlock_log(gpu_id, 3, plm, ss0, ss1);
                 },
                 AdaUnlockStatus::UnsupportedArch { arch } => unsafe {
                     nv_rs_ada_tensor_unlock_log(gpu_id, 4, arch, 0, 0);

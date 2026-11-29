@@ -84,6 +84,13 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   `nvidia/620.73.04/ucodes_ga10x.bin` (53.5 MiB), maps it with a second radix3 (27 chunks, shared
   48-chunk budget) and reports it in `GSP_ARGUMENTS_CACHED.bindataArgs`; a missing file is fatal, as in
   `osinit.c`. New note `47530007` = `(chunks << 16) | pt_pages` (expect `0x001b001d`: 27 chunks, 29 table pages).
-  The 620.73.04 total is ~75 MB of 32-bit-mask coherent DMA, which a live run still has to confirm.
+  **Live-verified on AD106:** note `47530007` read `0x001b001d` (27 chunks, 29 table pages); the ~75 MB of 32-bit-mask coherent DMA was allocated; the boot still reaches stage 2 and times out as expected.
 - `tools/live_ad106_bringup0.sh` accepts `UNLOCK_CHECK=1` (insmod with `unlock_ada_tensor=1`), so the
   next live run also logs whether the `gpu_unlock` unlock survived.
+- **`unlock_ada_tensor` used wrong register addresses** (pre-existing in c69af41). It read `0x118040` /
+  `0x419a00` / `0x419a04`; `gpu_unlock`'s AD10x recipe uses FEAT_PLM `0x823804`, SS0 `0x82381c`,
+  SS1 `0x823820` (it logs `ss0=0x23515046 ss1=0x6` capped and `0x88888888`/`0x8` unlocked on this
+  4060 Ti). The first live check (`status=3 plm=0x8`) therefore said nothing about the unlock.
+  Fixed; the check now reads first and reports `AlreadyUnlocked` from the SS values even if the PLM
+  was locked again, and `PlmLocked` carries the values read. No write happens unless the corrected PLM
+  register permits Level-0 writes.

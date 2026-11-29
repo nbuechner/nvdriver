@@ -18,10 +18,15 @@ use crate::gpu::registers::RegisterIo;
 pub const PMC_BOOT_42: u32 = 0x0000_0a00;
 pub const ARCH_ADA_LOVELACE: u32 = 0x19;
 
-/// Ada Lovelace SM Speed-Select (`SS0` / `SS1`) and Feature PLM registers (broadcast PRI).
-pub const ADA_SM_SPEED_SELECT_0: u32 = 0x0041_9a00;
-pub const ADA_SM_SPEED_SELECT_1: u32 = 0x0041_9a04;
-pub const ADA_FEAT_PLM: u32 = 0x0011_8040;
+/// Ada Lovelace SM Speed-Select (`SS0` / `SS1`) and Feature PLM registers.
+///
+/// Offsets are those the `gpu_unlock` module uses for AD10x (`GU_FEAT_PLM_OFFSET`,
+/// `GU_FEAT_SS0_OFFSET`, `GU_FEAT_SS1_OFFSET`); it logs `ss0=0x88888888 ss1=0x8` read back from
+/// them on an unlocked RTX 4060 Ti. Earlier values here (`0x419a00`, `0x419a04`, `0x118040`) did
+/// not match and read an unrelated register.
+pub const ADA_SM_SPEED_SELECT_0: u32 = 0x0082_381c;
+pub const ADA_SM_SPEED_SELECT_1: u32 = 0x0082_3820;
+pub const ADA_FEAT_PLM: u32 = 0x0082_3804;
 
 /// Level-0 CPU write-enable bit in NVIDIA Priv Level Mask registers (`WRITE_PROTECTION_LEVEL0`).
 pub const PLM_WRITE_LEVEL0_ENABLE: u32 = 1 << 4;
@@ -44,8 +49,9 @@ pub enum AdaUnlockStatus {
     },
     /// Speed selectors were already at full-rate values.
     AlreadyUnlocked,
-    /// Feature PLM already locked Level-0 writes (e.g., GSP already booted).
-    PlmLocked { plm: u32 },
+    /// Feature PLM blocks Level-0 writes and the speed selectors are not at full rate. Carries the
+    /// values that were read (nothing was written).
+    PlmLocked { plm: u32, ss0: u32, ss1: u32 },
     /// GPU is not Ada Lovelace (`arch != 0x19`).
     UnsupportedArch { arch: u32 },
     /// MMIO read/write failed or returned a PRI bus fault (`0xbadfxxxx` / `0xffffffff`).
@@ -86,10 +92,6 @@ pub fn try_unlock_ada_tensor<R: RegisterIo>(regs: &mut R) -> AdaUnlockStatus {
     if is_bad_read(plm) {
         return AdaUnlockStatus::BusError;
     }
-    if (plm & PLM_WRITE_LEVEL0_ENABLE) == 0 {
-        return AdaUnlockStatus::PlmLocked { plm };
-    }
-
     let (Ok(ss0_before), Ok(ss1_before)) = (
         regs.read32(ADA_SM_SPEED_SELECT_0),
         regs.read32(ADA_SM_SPEED_SELECT_1),
@@ -99,8 +101,17 @@ pub fn try_unlock_ada_tensor<R: RegisterIo>(regs: &mut R) -> AdaUnlockStatus {
     if is_bad_read(ss0_before) || is_bad_read(ss1_before) {
         return AdaUnlockStatus::BusError;
     }
+    // Full rate already (e.g. applied by `gpu_unlock` before any driver loaded): done, regardless
+    // of the PLM, which the GSP may have locked again since.
     if ss0_before == SS0_FULL_RATE && ss1_before == SS1_FULL_RATE {
         return AdaUnlockStatus::AlreadyUnlocked;
+    }
+    if (plm & PLM_WRITE_LEVEL0_ENABLE) == 0 {
+        return AdaUnlockStatus::PlmLocked {
+            plm,
+            ss0: ss0_before,
+            ss1: ss1_before,
+        };
     }
 
     if regs.write32(ADA_SM_SPEED_SELECT_0, SS0_FULL_RATE).is_err()
@@ -116,7 +127,11 @@ pub fn try_unlock_ada_tensor<R: RegisterIo>(regs: &mut R) -> AdaUnlockStatus {
         return AdaUnlockStatus::BusError;
     };
     if ss0_after != SS0_FULL_RATE || ss1_after != SS1_FULL_RATE {
-        return AdaUnlockStatus::PlmLocked { plm };
+        return AdaUnlockStatus::PlmLocked {
+            plm,
+            ss0: ss0_after,
+            ss1: ss1_after,
+        };
     }
 
     AdaUnlockStatus::Unlocked {
@@ -174,7 +189,51 @@ mod tests {
         regs.map.insert(ADA_FEAT_PLM, 0x0000_008f); // Level-3 only (bit 4 clear)
         assert_eq!(
             try_unlock_ada_tensor(&mut regs),
-            AdaUnlockStatus::PlmLocked { plm: 0x8f }
+            AdaUnlockStatus::PlmLocked {
+                plm: 0x8f,
+                ss0: 0,
+                ss1: 0
+            }
+        );
+        assert_eq!(regs.writes, 0);
+    }
+
+    #[test]
+    fn detects_existing_unlock_even_when_plm_is_locked() {
+        // gpu_unlock leaves SS0/SS1 at full rate; the GSP may have locked the PLM again since.
+        let mut regs = MockRegs {
+            map: BTreeMap::new(),
+            writes: 0,
+        };
+        regs.map.insert(PMC_BOOT_42, 0x1960_00a1); // AD106
+        regs.map.insert(ADA_FEAT_PLM, 0xffff_ff8f); // bit 4 clear
+        regs.map.insert(ADA_SM_SPEED_SELECT_0, 0x8888_8888);
+        regs.map.insert(ADA_SM_SPEED_SELECT_1, 0x0000_0008);
+        assert_eq!(
+            try_unlock_ada_tensor(&mut regs),
+            AdaUnlockStatus::AlreadyUnlocked
+        );
+        assert_eq!(regs.writes, 0);
+    }
+
+    #[test]
+    fn locked_report_carries_the_capped_values() {
+        // Values gpu_unlock logs for an RTX 4060 Ti before its unlock.
+        let mut regs = MockRegs {
+            map: BTreeMap::new(),
+            writes: 0,
+        };
+        regs.map.insert(PMC_BOOT_42, 0x1960_00a1);
+        regs.map.insert(ADA_FEAT_PLM, 0xffff_ff8f);
+        regs.map.insert(ADA_SM_SPEED_SELECT_0, 0x2351_5046);
+        regs.map.insert(ADA_SM_SPEED_SELECT_1, 0x6);
+        assert_eq!(
+            try_unlock_ada_tensor(&mut regs),
+            AdaUnlockStatus::PlmLocked {
+                plm: 0xffff_ff8f,
+                ss0: 0x2351_5046,
+                ss1: 6
+            }
         );
         assert_eq!(regs.writes, 0);
     }
