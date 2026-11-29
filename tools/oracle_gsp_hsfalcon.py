@@ -10,7 +10,7 @@ import json, os, re, subprocess, sys, tempfile
 
 ROOT = os.environ.get("OPEN_GPU_ROOT", "/home/geodd/open-gpu-kernel-modules")
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS = [os.path.join(HERE, "..", "src", "nvidia", "src", "gpu", f) for f in ("hs_falcon.rs", "falcon_prims.rs")]
+RS = [os.path.join(HERE, "..", "src", "nvidia", "src", "gpu", f) for f in ("hs_falcon.rs", "falcon_prims.rs", "fwsec_run.rs")]
 
 C = r'''
 #include <stdio.h>
@@ -25,6 +25,10 @@ C = r'''
 #include "published/ampere/ga102/dev_riscv_pri.h"
 #include "published/ampere/ga102/dev_falcon_v4_addendum.h"
 #include "published/ampere/ga100/dev_fuse.h"
+#include "published/turing/tu102/dev_gc6_island.h"
+#include "published/turing/tu102/dev_gc6_island_addendum.h"
+#include "published/turing/tu102/dev_fb.h"
+#include "published/turing/tu102/dev_bus.h"
 #define P(k,v) printf("%s %x\n",k,(unsigned)(v))
 int main(void){
   NvU32 dmaCmd = 0;
@@ -68,6 +72,12 @@ int main(void){
   P("REG2_BCR_CTRL", NV_PRISCV_RISCV_BCR_CTRL); P("BCR_CTRL_VALID", DRF_SHIFTMASK(NV_PRISCV_RISCV_BCR_CTRL_VALID));
   P("BCR_CTRL_CORE_SELECT", DRF_SHIFTMASK(NV_PRISCV_RISCV_BCR_CTRL_CORE_SELECT));
   P("FUSE_GSP_UCODE1", NV_FUSE_OPT_FPF_GSP_UCODE1_VERSION); P("FUSE_SEC2_UCODE1", NV_FUSE_OPT_FPF_SEC2_UCODE1_VERSION);
+  P("REG_GFW_PLM", NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK); P("REG_GFW_BOOT", NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_0_GFW_BOOT);
+  P("GFW_PLM_READ_LEVEL0", DRF_SHIFTMASK(NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK_READ_PROTECTION_LEVEL0));
+  P("GFW_BOOT_PROGRESS_MASK", DRF_SHIFTMASK(NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_0_GFW_BOOT_PROGRESS));
+  P("GFW_BOOT_COMPLETED", NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_0_GFW_BOOT_PROGRESS_COMPLETED);
+  P("REG_WPR2_LO", NV_PFB_PRI_MMU_WPR2_ADDR_LO); P("REG_WPR2_HI", NV_PFB_PRI_MMU_WPR2_ADDR_HI);
+  P("REG_VBIOS_SCRATCH_0E", NV_PBUS_VBIOS_SCRATCH(0x0e));
   return 0;}
 '''
 

@@ -53,6 +53,7 @@ pub mod firmware_pack;
 pub mod firmware_signature;
 pub mod firmware_unpack;
 pub mod fwsec;
+pub mod fwsec_run;
 pub mod gmmu_fault_buffer_size;
 pub mod gr_fecs_start;
 pub mod gr_golden;

@@ -215,7 +215,37 @@ pub fn read_ucode_fuse_version<H: FalconHost>(
     })
 }
 
-/// Runs a launch plan. `DMA` polls read `DMATRFCMD` (`FULL` must clear / `IDLE` must set).
+/// Executes one launch-plan step. `DMA` polls read `DMATRFCMD` (`FULL` must clear / `IDLE` must set).
+pub fn exec_op<H: FalconHost>(
+    h: &mut H,
+    e: &HsEngine,
+    op: HsOp,
+    timeout_us: u32,
+) -> Result<(), NvStatus> {
+    match op {
+        HsOp::DisableCtxReq => disable_ctx_req(h, e),
+        HsOp::ReadModifyWrite { reg, mask, value } => rmw(h, reg, mask, value),
+        HsOp::Write { reg, value } => h.write32(reg, value),
+        HsOp::PollDmaQueueNotFull => poll(
+            h,
+            e.base + REG_DMATRFCMD,
+            DMATRFCMD_FULL_MASK,
+            0,
+            timeout_us,
+        ),
+        HsOp::PollDmaIdle => poll(
+            h,
+            e.base + REG_DMATRFCMD,
+            DMATRFCMD_IDLE_MASK,
+            DMATRFCMD_IDLE_MASK,
+            timeout_us,
+        ),
+        HsOp::StartCpu => start_cpu(h, e),
+        HsOp::WaitForHalt => wait_for_halt(h, e, timeout_us),
+    }
+}
+
+/// Runs a launch plan.
 pub fn run_ops<H: FalconHost>(
     h: &mut H,
     e: &HsEngine,
@@ -223,29 +253,31 @@ pub fn run_ops<H: FalconHost>(
     timeout_us: u32,
 ) -> Result<(), NvStatus> {
     for op in ops {
-        match *op {
-            HsOp::DisableCtxReq => disable_ctx_req(h, e)?,
-            HsOp::ReadModifyWrite { reg, mask, value } => rmw(h, reg, mask, value)?,
-            HsOp::Write { reg, value } => h.write32(reg, value)?,
-            HsOp::PollDmaQueueNotFull => poll(
-                h,
-                e.base + REG_DMATRFCMD,
-                DMATRFCMD_FULL_MASK,
-                0,
-                timeout_us,
-            )?,
-            HsOp::PollDmaIdle => poll(
-                h,
-                e.base + REG_DMATRFCMD,
-                DMATRFCMD_IDLE_MASK,
-                DMATRFCMD_IDLE_MASK,
-                timeout_us,
-            )?,
-            HsOp::StartCpu => start_cpu(h, e)?,
-            HsOp::WaitForHalt => wait_for_halt(h, e, timeout_us)?,
-        }
+        exec_op(h, e, *op, timeout_us)?;
     }
     Ok(())
+}
+
+/// Generates and executes a launch plan step by step (no buffer for the plan): the first failing
+/// step stops the sequence and later steps are not executed.
+pub fn run_launch<H: FalconHost>(
+    h: &mut H,
+    g: &super::gsp_bindata::BootFromHs,
+    e: &HsEngine,
+    image_pa: u64,
+    mailbox0: Option<u32>,
+    mailbox1: Option<u32>,
+    timeout_us: u32,
+) -> Result<(), NvStatus> {
+    let mut failed: Option<NvStatus> = None;
+    super::hs_falcon::launch_ops(g, e, image_pa, mailbox0, mailbox1, &mut |op| {
+        if failed.is_none() {
+            if let Err(err) = exec_op(h, e, op, timeout_us) {
+                failed = Some(err);
+            }
+        }
+    })?;
+    failed.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

@@ -218,7 +218,8 @@ mod tests {
 
     #[test]
     fn locked_report_carries_the_capped_values() {
-        // Values gpu_unlock logs for an RTX 4060 Ti before its unlock.
+        // SS0/SS1 are what gpu_unlock logs for an RTX 4060 Ti before its unlock; the PLM value is
+        // synthetic (gpu_unlock's `plm=0xffffff8f` is the GFW PLM, a different register).
         let mut regs = MockRegs {
             map: BTreeMap::new(),
             writes: 0,

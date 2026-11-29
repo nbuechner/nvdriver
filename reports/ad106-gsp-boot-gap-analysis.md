@@ -139,3 +139,23 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   signature into a copy of the image, stores it in DMA memory, and counts the planned launch operations.
   Informational only: new note `47530008` = op count (expected 261 DMA blocks' worth) or
   `0x80000000 | errno`. No falcon register is written by this step.
+
+## FWSEC-FRTS: ready for a go/no-go decision (nothing in the driver executes it)
+
+`fwsec_run::run_fwsec_frts` implements the reference order for a normal boot (`kgspBootstrap_TU102`,
+GA102-class): wait for the GSP falcon to halt after GFW boot (<= 2.05 s), require `GFW_BOOT` progress `0xff`
+with the scratch PLM read-level-0 enabled, require WPR2 down, `kflcnReset(GSP)`, launch FWSEC (1 secure IMEM
+DMA of 247 blocks + 1 DMEM DMA of 14 blocks, PKC/RSA3K parameters, BOOTVEC, start, wait for halt), then
+check `VBIOS_SCRATCH(0x0e)[31:16] == 0`, `WPR2_ADDR_HI != 0` and `WPR2_ADDR_LO == frtsOffset >> 12`. The
+preconditions fail before any register write. Model-tested (6 tests); constants match the real headers
+(55/55). It is **not** called from `boot_gsp_rm`.
+
+What a real run does to the machine, from the reference and from the `gpu_unlock` log on this card:
+- A successful FRTS **leaves WPR2 up** (e.g. `0x3ffae00..0x3ffbc00`). The stock driver then logs
+  "unexpected WPR2 already up, cannot proceed with booting GSP" and refuses to bind. `gpu_unlock` clears
+  this state with a PCI FLR at the end of every boot (`post_wpr2=0x1ffffe00:0x0`), and the reference
+  teardown uses Booter Unload (+ FWSEC-SB). We have neither a tested FLR nor Booter Unload wired.
+- So a FRTS-only experiment needs a recovery step before the stock driver is restored: an FLR (what
+  `gpu_unlock` does; AGENTS.md forbids resets only on geodd03's V100s), or a reboot.
+- The new live evidence needed before running anything: note `47530008` and the PROM read from the next
+  first-open run (read-only), and `gpu_unlock` 3.0.0's handoff state after the pending reboot.
