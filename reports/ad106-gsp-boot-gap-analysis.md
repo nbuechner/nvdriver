@@ -373,3 +373,21 @@ note `47530040`. Not yet run on hardware.
   (FWSEC/Booter/SEC2 DMA does; the GSP's own FBIF/transcfg is set up by GspRmBoot), whether GspRmBoot is stuck before
   starting GSP-RM (e.g. ELF/signature handling), or whether GSP-RM waits for something the host sends first. The next
   observation also counts non-zero dwords in all seven log buffers (notes 47530080..86).
+
+## msgq port: the existing RPC transport does not match the real queue protocol
+
+Reading `libraries/msgq/msgq.c` and `message_queue_cpu.c` (620.73.04) against `gsp_transport.rs`/`gsp_rpc.rs`:
+
+- Real queues: a 32-byte `msgqTxHeader` then entries of `msgSize` = 4 KiB starting at `entryOff` = 0x1000; the command
+  queue holds `(0x40000 - 0x1000) / 0x1000` = **63** entries, the status queue 127. Head/tail registers are
+  **monotonic counters** taken modulo `msgCount`, free space is `msgCount - (write - read)`.
+- The existing `send_rpc`/`recv_rpc` model a page ring starting at byte 0 with `ring_pages` = 4 and pointers reduced
+  modulo the ring size: wrong start offset, wrong modulus, wrong counters. `send_rpc` (no `_620`) also frames elements
+  with the old 0x30-byte checksum header; only the `_620` variants use the MCTP/NVDM 24-byte header that 620.73.04
+  uses (`mctpMagic, mctpPayloadSize, mctpHeader, nvdmHeader, nvdmPayloadSize, reserved`; no checksum, no seq).
+- New in `gsp_msgq.rs`: `TxQueue` (`msgqTxCreate/GetFreeSpace/GetWriteBuffer/SubmitBuffers`, including the
+  tail-register-reset quirk) and `RxQueue` (`msgqRxLink/GetReadAvailable/GetReadBuffer/MarkConsumed`, `receive` that
+  sizes a record from `mctpPayloadSize` and consumes malformed ones), over small `QueueMem`/`RegisterIo` traits, with
+  unit tests for wrap-around, full queue, resume quirk, link-retry and bad lengths. Not wired into the kernel yet.
+- Remaining before a real boot: use these in place of `send_rpc`/`recv_rpc`, real `SET_SYSTEM_INFO` / `SET_REGISTRY`
+  payloads, execution of `GSP_RUN_CPU_SEQUENCER`, `GSP_INIT_DONE`, then `UNLOADING_GUEST_DRIVER` + Booter Unload.
