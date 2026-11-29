@@ -193,3 +193,16 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
 - Kernel checker passes (largest stack 1000, no GOT). To get there: prepared geometries and the boot
   addresses live in the heap `BootMem`, the stage logic is one `#[inline(never)]` function, and name lookups
   in the container compare byte by byte.
+
+## Live results: first open with the boot container (read-only, `fwsec_stage=0`)
+
+- `4753000e = 0x9000`: the real 36,864-byte GspRmBoot image was loaded as the bootloader.
+- `47530008 = 0x425` (1061): FWSEC was prepared on the real card - PROM read, ROM chain/BIT/ucode-table parse, SEC
+  fuse-based signature selection, FRTS command patched (so `GspFwWprMeta.frts_offset` is populated). 1061 =
+  2 setup + 992 (secure IMEM: 247 blocks) + 60 (DMEM: 14 blocks) + 7 (PKC x4, BOOTVEC, start, halt wait).
+- `4753000f = 1`: Booter Load and Unload prepared (images in DMA, signatures patched for the SEC2 fuse version).
+- The Ada unlock check returned `status=5` (bus error): the feature registers fault when read from the host in
+  this state (right after the stock driver released the card), so the check cannot confirm the unlock here; the
+  `gpu_unlock` boot log is the evidence for that.
+- New `fwsec_stage=2`: read-only probe of the stage-A preconditions (notes `47530010..15`: GSP CPUCTL, GFW PLM,
+  GFW_BOOT, WPR2 HI/LO, fuse versions); writes nothing.

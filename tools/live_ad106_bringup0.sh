@@ -11,6 +11,8 @@ FIRST_OPEN=${FIRST_OPEN:-0}
 UNLOCK_CHECK=${UNLOCK_CHECK:-0}   # 1: insmod with unlock_ada_tensor=1 (logs whether gpu_unlock persisted)
 EXTRA=""
 [ "$UNLOCK_CHECK" = 1 ] && EXTRA="unlock_ada_tensor=1"
+# FWSEC_STAGE: 2 = read-only precondition probe; 1 = DANGEROUS stage A (FWSEC-FRTS + Booter Unload teardown).
+[ -n "${FWSEC_STAGE:-}" ] && EXTRA="$EXTRA fwsec_stage=$FWSEC_STAGE"
 HUNG=0
 LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }

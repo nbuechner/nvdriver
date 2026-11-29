@@ -101,6 +101,14 @@ const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
 const NOTE_GSP_BOOTBIN: u32 = 0x4753_000e;
 /// Booter Load/Unload prepared: 1, or `0x8000_0000 | errno`.
 const NOTE_GSP_BOOTERS: u32 = 0x4753_000f;
+/// `fwsec_stage=2` read-only probe of the stage-A preconditions: GSP CPUCTL, GFW PLM, GFW_BOOT,
+/// WPR2 HI/LO, and the GSP / SEC2 fuse versions of FWSEC (id 9) and Booter (id 3).
+const NOTE_PROBE_GSP_CPUCTL: u32 = 0x4753_0010;
+const NOTE_PROBE_GFW_PLM: u32 = 0x4753_0011;
+const NOTE_PROBE_GFW_BOOT: u32 = 0x4753_0012;
+const NOTE_PROBE_WPR2_HI: u32 = 0x4753_0013;
+const NOTE_PROBE_WPR2_LO: u32 = 0x4753_0014;
+const NOTE_PROBE_FUSES: u32 = 0x4753_0015;
 /// `NV_PROM_DATA`: the VBIOS window in BAR0.
 const PROM_DATA: u32 = 0x0030_0000;
 
@@ -923,6 +931,43 @@ unsafe fn run_stage_a(
     Err(-125) // ECANCELED: an experiment, not a boot
 }
 
+/// `fwsec_stage=2`: reads the registers stage A depends on and posts them. **Writes nothing.**
+///
+/// # Safety
+/// `host` holds the GPU register lock.
+#[inline(never)]
+unsafe fn probe_stage_a_preconditions(pci: *mut c_void, host: &mut KernelSequencerHost<'_>) {
+    let bad = 0xdead_dead;
+    nv_rs_bringup_note(
+        pci,
+        NOTE_PROBE_GSP_CPUCTL,
+        host.read32(GSP_FALCON.base + 0x100).unwrap_or(bad),
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_PROBE_GFW_PLM,
+        host.read32(0x0011_8128).unwrap_or(bad),
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_PROBE_GFW_BOOT,
+        host.read32(0x0011_8234).unwrap_or(bad),
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_PROBE_WPR2_HI,
+        host.read32(PFB_PRI_MMU_WPR2_ADDR_HI).unwrap_or(bad),
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_PROBE_WPR2_LO,
+        host.read32(0x001f_a824).unwrap_or(bad),
+    );
+    let gsp = read_ucode_fuse_version(host, FuseEngine::Gsp, 9).unwrap_or(0xff);
+    let sec2 = read_ucode_fuse_version(host, FuseEngine::Sec2, 3).unwrap_or(0xff);
+    nv_rs_bringup_note(pci, NOTE_PROBE_FUSES, (gsp << 8) | (sec2 & 0xff));
+}
+
 /// FWSEC and Booter preparation, plus the opt-in stage-A experiment. `Ok(())` means "carry on with the
 /// normal path"; `Err` ends the open (a requested stage ran or was refused).
 ///
@@ -961,6 +1006,9 @@ unsafe fn fwsec_and_booters(
             }
             Err(e) => nv_rs_bringup_note(pci, NOTE_GSP_BOOTERS, 0x8000_0000 | (e as u32 & 0xffff)),
         }
+    }
+    if nv_rs_fwsec_stage() == 2 {
+        probe_stage_a_preconditions(pci, &mut host);
     }
     if nv_rs_fwsec_stage() == 1 {
         if fwsec.is_ok() && booters_ok && family == GspFirmwareChipFamily::Ad10x {
