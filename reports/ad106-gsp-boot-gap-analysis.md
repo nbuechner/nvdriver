@@ -448,3 +448,27 @@ Reading `kgspSendInitRpcs_IMPL`, `_kgspPrepareSystemInfo` and `_kgspEncodeSystem
   see whether anything moves, (b) compare every WPR-meta field and the radix3 root with a capture of what the stock
   driver programs for this card (read-only: the stock driver's WPR2 and the GSP's FB-side state are visible while it
   runs), (c) confirm AD106 uses the AD102 boot ucodes in the reference (`kgspGetBinArchiveGspRmBoot_*` mapping).
+
+## Offline audit after the silent GSP (c, b): two WPR-metadata errors found
+
+(c) Boot ucode variant: the reference maps every AD10x chip (AD102..AD107, incl. AD106) to `kgspGetBinArchiveGspRmBoot_AD102`
+and `..BooterLoadUcode_AD102`, so the AD102 bindata in `gsp_boot_ad102.bin` is correct for this card. Ada also runs a
+SEC2 *Scrubber* ucode before FWSEC unless `NV_PGC6_BSI_SECURE_SCRATCH_15[31:29] >= 3` ("WAR for Bug 5016200: always run
+scrubber from kernel RM for ADA"); that register reads 3 here with the stock driver bound, so the scrubber is not
+needed, but stage B now posts it (note 47530041) to confirm at run time.
+
+(b) WPR metadata, field by field against `kgspPopulateWprMeta_TU102` for this card:
+- `fbSize` fixed earlier; layout top-down, VGA workspace (invalid VGA reg -> fb - 1 MiB), MMU lock (invalid), FRTS,
+  boot binary, ELF, non-WPR heap (1 MiB: `kgspGetNonWprHeapSizePortionForGsp_ed6b8b` = 1 MiB, PMU reserved = 0) all match.
+- **GSP-RM heap was 98 MiB instead of 168 MiB.** `calculate_wpr_heap_size` models 580.x (`fbScale + 96 MiB`). 620.73.04's
+  `_kgspCalculateFwHeapSize` = OS carveout 7 MiB + base RM 8 MiB + 96 KiB per GB (2 MiB for 16 GB) + client allocations for
+  2048 channels 96 MiB + ucode reclaim 55 MiB (AD10x) = **168 MiB**. A 70 MiB-short heap is a plausible reason for GSP-RM to
+  stop silently during init, and it also moves `gspFwHeapOffset` / `gspFwWprStart`. Added `fw_heap_size_620` (tested: AD106
+  16 GiB = 168 MiB, Turing 8 GiB = 112 MiB, old formula = 98 MiB) and use it in `prepare_gsp_boot`.
+- **`GSP_FW_FLAGS_CLOCK_BOOST` was not set.** `bBootGspRmWithBoostClocks` is TRUE for TU10x..AD10x in the reference, so
+  `flags` must carry bit 0; fixed.
+- Not verifiable from the host: the stock driver's WPR metadata lives in FB behind the WPR2 protections, so there is no
+  read-only capture of it to diff against; the audit above is against the source.
+
+(a) Stage B now also samples the GSP mailbox0/1 every 100 ms for 3 s after the start (notes 47530a0..a2: changes, last
+mailbox0, last mailbox1), which shows whether anything on the GSP side moves.

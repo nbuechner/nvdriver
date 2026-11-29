@@ -392,6 +392,33 @@ pub const fn calculate_wpr_heap_size(
     size
 }
 
+/// `_kgspCalculateFwHeapSize` of 620.73.04 (`kernel_gsp.c`, `gsp_fw_heap.h`, the per-chip HAL
+/// constants in `g_kernel_gsp_nvoc.c`) for a baremetal GPU with no registry override: the GSP-RM
+/// heap inside WPR2 is the OS carveout + the base RM size + 96 KiB per GB of FB (rounded up to
+/// 1 MiB) + room for 2048 channels (96 MiB) + the ucode-reclaim share, with a 37 MiB floor. The
+/// older formula above models 580.x and is about 70 MiB too small for Ampere/Ada under 620.x.
+pub const fn fw_heap_size_620(fb_size: u64, family: GspFirmwareChipFamily) -> u64 {
+    const MIB: u64 = 1 << 20;
+    let (os, base, reclaim) = match family {
+        GspFirmwareChipFamily::Null => (0, 0, 0),
+        GspFirmwareChipFamily::Tu10x
+        | GspFirmwareChipFamily::Tu11x
+        | GspFirmwareChipFamily::Ga100 => (0, 8 * MIB, 7 * MIB),
+        GspFirmwareChipFamily::Ga10x | GspFirmwareChipFamily::Ad10x => (7 * MIB, 8 * MIB, 55 * MIB),
+        _ => (7 * MIB, 18 * MIB, 55 * MIB),
+    };
+    let gb = fb_size.div_ceil(1 << 30);
+    let per_gb = (96 * 1024 * gb).div_ceil(MIB) * MIB;
+    let client = (48 * 1024 * 2048u64).div_ceil(MIB) * MIB;
+    let size = os + base + per_gb + client + reclaim;
+    let min = 37 * MIB;
+    if size < min {
+        min
+    } else {
+        size
+    }
+}
+
 /// Exact GSP-RM WPR2 carveout size calculation matching `_nv041361rm` (`kgspGetCarveoutSize`).
 ///
 /// Returns `(carveout_bytes, carveout_flag_set)` where `carveout_flag_set` corresponds to bit 1
@@ -748,6 +775,25 @@ mod tests {
     /// Live data from the AD106 (16 GiB): `NV_USABLE_FB_SIZE_IN_MB = 0x3ffc` and, with the stock
     /// driver's WPR2 read back as `WPR2_ADDR_HI = 0x03ffae00`. The layout must put FRTS right below
     /// the end of WPR2 that the stock driver programmed (the register holds the last 128 KiB block).
+    #[test]
+    fn fw_heap_size_620_matches_the_reference_for_the_live_ad106() {
+        // 16 GiB Ada: 7 (OS) + 8 (base) + 2 (96 KiB x 16 GB, rounded up) + 96 (2048 channels) + 55 (reclaim).
+        assert_eq!(
+            fw_heap_size_620(0x3ffc_u64 << 20, GspFirmwareChipFamily::Ad10x),
+            168 << 20
+        );
+        // Turing 8 GiB: 0 + 8 + 1 + 96 + 7.
+        assert_eq!(
+            fw_heap_size_620(8 << 30, GspFirmwareChipFamily::Tu10x),
+            112 << 20
+        );
+        // The old model gave only 98 MiB for the same Ada card.
+        assert_eq!(
+            calculate_wpr_heap_size(0x3ffc_u64 << 20, 0, 64, 512, u32::MAX, 0, 0),
+            98 << 20
+        );
+    }
+
     #[test]
     fn tu102_layout_for_the_live_ad106_matches_the_stock_wpr2() {
         let inp = Tu102WprInputs {

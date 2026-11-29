@@ -125,6 +125,10 @@ const NOTE_GSP_OBS_STATQ_LINK: u32 = 0x4753_0070;
 /// `0x7fffffff` on timeout), 91 request send result (0 ok), 92 response `(tries << 16) | command` or
 /// `0xffffffff` (none), 93 response status, 94 response data size, 95..98 first four response dwords.
 const NOTE_GSP_HS_LINK: u32 = 0x4753_0090;
+/// Ada scrubber handoff register `NV_PGC6_BSI_SECURE_SCRATCH_15` (0x1180fc) before the boot; bits 31:29 >= 3 = done.
+const NOTE_GSP_SCRUBBER: u32 = 0x4753_0041;
+/// GSP mailbox0/1 sampled every 100 ms for 3 s after the start: `(changes << 16) | tries`, then the last mailbox0 and 1.
+const NOTE_GSP_MBOX_SAMPLE: u32 = 0x4753_00a0;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
@@ -1400,6 +1404,11 @@ unsafe fn run_stage_b(
         chip_id0,
         timeout_us: DEFAULT_TIMEOUT_US,
     };
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_SCRUBBER,
+        host.read32(0x0011_80fc).unwrap_or(0xdead_dead),
+    );
     // `msgqTxCreate` ends by zeroing the command queue head register.
     let _ = host.write32(NV_PGSP_QUEUE_HEAD_0, 0);
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEB_BOOT, 0xffff_ffff);
@@ -1412,6 +1421,23 @@ unsafe fn run_stage_b(
             Err(e) => bootstrap_error_code(e),
         },
     );
+    if r.is_ok() {
+        let (mut last0, mut last1, mut changes, mut n) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        while n < 30 {
+            let m0 = host.read32(GSP_FALCON.base + REG_MAILBOX0).unwrap_or(0xdead_dead);
+            let m1 = host.read32(GSP_FALCON.base + REG_MAILBOX1).unwrap_or(0xdead_dead);
+            if m0 != last0 || m1 != last1 {
+                changes += 1;
+                last0 = m0;
+                last1 = m1;
+            }
+            nv_rs_os_busy_us(100_000);
+            n += 1;
+        }
+        nv_rs_bringup_note(pci, NOTE_GSP_MBOX_SAMPLE, (changes << 16) | n);
+        nv_rs_bringup_note(pci, NOTE_GSP_MBOX_SAMPLE + 1, last0);
+        nv_rs_bringup_note(pci, NOTE_GSP_MBOX_SAMPLE + 2, last1);
+    }
     if r.is_ok() && nv_rs_fwsec_stage() == 4 {
         run_handshake(pci, host, dma, bm);
     }

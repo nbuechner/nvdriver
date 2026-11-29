@@ -7,7 +7,7 @@
 
 use crate::gpu::chip_arch::{ArchFamily, BootId, ChipProfile};
 use crate::gpu::gsp_boot::{
-    bootstrap_riscv_os_early, calculate_wpr_heap_size, init_wpr_meta_gb10b, init_wpr_meta_gh100,
+    bootstrap_riscv_os_early, fw_heap_size_620, init_wpr_meta_gb10b, init_wpr_meta_gh100,
     init_wpr_meta_tu102, Gh100WprInputs, GspBootstrapClass, GspFirmwareChipFamily, GspFwWprMeta,
     GspRadix3Layout, GspRiscvBootstrapArgs, Tu102WprInputs,
 };
@@ -551,7 +551,7 @@ pub fn prepare_gsp_boot(
     let fwimage_bytes = fwimage.len() as u64;
     let signature_bytes = signature.len() as u64;
     let radix3 = GspRadix3Layout::compute(fwimage_bytes).ok_or(NvStatus(0x5b))?;
-    let gsp_fw_heap_size = calculate_wpr_heap_size(cfg.fb_size, 0, 64, 512, u32::MAX, 0, 0);
+    let gsp_fw_heap_size = fw_heap_size_620(cfg.fb_size, fw_family);
 
     *wpr_meta_out = match profile.family {
         ArchFamily::Turing | ArchFamily::Ampere | ArchFamily::Ada => {
@@ -575,7 +575,9 @@ pub fn prepare_gsp_boot(
                 sysmem_addr_of_crash_report: cfg.crash_report_dma,
                 size_of_crash_report: cfg.crash_report_size,
                 vgpu_host: false,
-                boost_clocks: false,
+                // `bBootGspRmWithBoostClocks` is TRUE for every TU10x..AD10x chip (`g_kernel_gsp_nvoc.c`) and
+                // the reference sets `GSP_FW_FLAGS_CLOCK_BOOST` in the WPR metadata accordingly.
+                boost_clocks: true,
             };
             init_wpr_meta_tu102(&inp).ok_or(NvStatus(0x25))?
         }
