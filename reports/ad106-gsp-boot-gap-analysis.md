@@ -279,3 +279,10 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
   configuration step was rejected (`-34`, `unlock_transaction_handover`), so it logged `unlock failed (-34)`
   after its FLR. WPR2 was down and the stock driver bound normally. 2.0.0 logged a clean "unlocked" on the same
   card. Whether the unlock persisted after the failed handover is not known.
+
+## Stage A, fifth run: FLR recovery validated
+
+Same result as run 4 (FWSEC-FRTS ok, Booter Unload `0x29`, WPR2 left up at `0x00207e00`). With `FLR_RECOVERY=1`
+the script unloaded `nvidia_rs`, reset the function via sysfs (rc 0), reloaded the stock stack and gdm; the stock
+`nvidia` driver bound, nvidia-smi healthy, no reboot or black screen. FLR is the working recovery for a leftover
+WPR2. gpu_unlock was rolled back to 2.0.0 before this run (takes effect at next boot).
