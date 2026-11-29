@@ -94,3 +94,11 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   Fixed; the check now reads first and reports `AlreadyUnlocked` from the SS values even if the PLM
   was locked again, and `PlmLocked` carries the values read. No write happens unless the corrected PLM
   register permits Level-0 writes.
+- **FWSEC command logic ported (offline-verified; the VBIOS parsing is not done yet):** `fwsec.rs` has
+  the FRTS/SB command encoders (48-byte `FWSECLIC_FRTS_CMD`), `s_vbiosPatchInterfaceData` (faithful,
+  including the last-entry bounds quirk; it refuses one out-of-bounds copy the reference would make),
+  the fuse-version signature offset selection, and the post-run checks (`VBIOS_SCRATCH(0x0e)` error code,
+  WPR2 HI non-zero, WPR2 LO == `frtsOffset >> 12`). `tools/oracle_gsp_fwsec.py` compiles the real C
+  structs plus transliterations of the reference functions: 9/9 cases match. Still to do for FWSEC:
+  read the VBIOS image, find the FWSEC ucode through the BIT falcon-ucode table and parse its descriptor
+  (`pFwsecUcode`), then load/run it on the GSP falcon (hardware step).
