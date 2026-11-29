@@ -134,6 +134,10 @@ const NOTE_GSP_FLUSH_ADDR: u32 = 0x4753_0043;
 const NOTE_GSP_SCRUBBER: u32 = 0x4753_0041;
 /// GSP mailbox0/1 sampled every 100 ms for 3 s after the start: `(changes << 16) | tries`, then the last mailbox0 and 1.
 const NOTE_GSP_MBOX_SAMPLE: u32 = 0x4753_00a0;
+/// CrashCat channel (the stock driver polls `FALCON_DEBUGINFO` = falcon+0x94 while linking the status queue and reads
+/// the crash-report buffer passed in the WPR meta): a3 = last DEBUGINFO, a4 = `(distinct values << 16) | non-zero
+/// dwords in the first 256 bytes of the crash-report buffer`, a5..ac = its first eight dwords.
+const NOTE_GSP_CRASHCAT: u32 = 0x4753_00a3;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
@@ -418,6 +422,12 @@ const BM_COUNT: usize = BM_CHUNKS + BM_MAX_CHUNKS;
 const RADIX_PAGES_PER_CHUNK: u64 = 512;
 const RADIX_CHUNK_BYTES: u64 = RADIX_PAGES_PER_CHUNK * 0x1000;
 const CRASH_REPORT_BYTES: u64 = 0x1000;
+
+/// Whether the reference allocates a CrashCat sysmem queue for this chip family (`kgspGetCrashcatSysmemBufferSize_3eaa85`
+/// = 4096 for GB20x/GR10x; `_b2b553` = 0 for all others, including Ada).
+const fn crashcat_queue(family: GspFirmwareChipFamily) -> bool {
+    matches!(family, GspFirmwareChipFamily::Gb20x | GspFirmwareChipFamily::Gb20y)
+}
 /// TODO(step 3): the GSP bootloader/Booter ucode from `ucodes_*.bin` is not loaded yet; this
 /// zeroed buffer only keeps `GspFwWprMeta` pointing at memory that is not aliased to a queue.
 const BOOTLOADER_PLACEHOLDER_BYTES: u64 = 0x1_0000;
@@ -1410,6 +1420,32 @@ unsafe fn run_handshake(
     nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 2, 0xffff_ffff);
 }
 
+/// Reads the crash-report buffer given to the GSP in the WPR metadata (`sysmemAddrOfCrashReportQueue`) and posts how much
+/// of it the GSP wrote plus its first dwords (note `a4` packs the DEBUGINFO change count above the non-zero count).
+///
+/// # Safety
+/// The GSP may be writing the buffer; the read is racy but harmless.
+#[inline(never)]
+unsafe fn observe_crash_buffer(pci: *mut c_void, dma: &mut LinuxDma, bm: &BootMem, dbg_changes: u32) {
+    let mut raw = core::mem::MaybeUninit::<[u8; 256]>::uninit();
+    // SAFETY: `zero` initialises every byte before `assume_init_mut`.
+    let buf: &mut [u8; 256] = {
+        nomem::zero(core::slice::from_raw_parts_mut(raw.as_mut_ptr().cast::<u8>(), 256));
+        raw.assume_init_mut()
+    };
+    let mut first = [0u32; 8];
+    let mut nz = 0xffff;
+    if dma.read_backing(&bm.bufs[BM_CRASH].backing, 0, buf).is_ok() {
+        nz = nz_dwords(buf, &mut first);
+    }
+    nv_rs_bringup_note(pci, NOTE_GSP_CRASHCAT + 1, (dbg_changes << 16) | nz);
+    let mut i = 0;
+    while i < 8 {
+        nv_rs_bringup_note(pci, NOTE_GSP_CRASHCAT + 2 + i as u32, first[i]);
+        i += 1;
+    }
+}
+
 /// Stage B (`fwsec_stage=3`): the real normal-boot front half (`bootstrap_normal`: FWSEC-FRTS, reset
 /// into RISC-V, LibOS args, Booter Load, FALCON_OS, RISC-V check), a state snapshot, then the reference
 /// teardown. No RPCs are exchanged, so the GSP-RM it starts has nothing to talk to; the teardown resets
@@ -1486,7 +1522,13 @@ unsafe fn run_stage_b(
     );
     if r.is_ok() {
         let (mut last0, mut last1, mut changes, mut n) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        let (mut last_dbg, mut dbg_changes) = (u32::MAX, 0u32);
         while n < 30 {
+            let dbg = host.read32(GSP_FALCON.base + 0x94).unwrap_or(0xdead_dead);
+            if dbg != last_dbg {
+                dbg_changes += 1;
+                last_dbg = dbg;
+            }
             let m0 = host.read32(GSP_FALCON.base + REG_MAILBOX0).unwrap_or(0xdead_dead);
             let m1 = host.read32(GSP_FALCON.base + REG_MAILBOX1).unwrap_or(0xdead_dead);
             if m0 != last0 || m1 != last1 {
@@ -1500,6 +1542,8 @@ unsafe fn run_stage_b(
         nv_rs_bringup_note(pci, NOTE_GSP_MBOX_SAMPLE, (changes << 16) | n);
         nv_rs_bringup_note(pci, NOTE_GSP_MBOX_SAMPLE + 1, last0);
         nv_rs_bringup_note(pci, NOTE_GSP_MBOX_SAMPLE + 2, last1);
+        nv_rs_bringup_note(pci, NOTE_GSP_CRASHCAT, last_dbg);
+        observe_crash_buffer(pci, dma, bm, dbg_changes);
     }
     if r.is_ok() && nv_rs_fwsec_stage() == 4 {
         run_handshake(pci, host, dma, bm);
@@ -2723,8 +2767,19 @@ pub fn boot_gsp_rm(
             bootloader_data_offset: boot_mem.get().addrs.bootloader_data_offset,
             bootloader_manifest_offset: boot_mem.get().addrs.bootloader_manifest_offset,
             signature_dma: boot_mem.get().addrs.signature,
-            crash_report_dma: boot_mem.get().addrs.crash_report,
-            crash_report_size: CRASH_REPORT_BYTES as u32,
+            // `kgspGetCrashcatSysmemBufferSize` is 4096 only for GB20x/GR10x and 0 for every other chip, so on Ada
+            // `kcrashcatEngineConfigure` allocates no queue and `kgspPopulateWprMeta` leaves
+            // `sysmemAddrOfCrashReportQueue` / `sizeOfCrashReportQueue` at 0.
+            crash_report_dma: if crashcat_queue(fw_family) {
+                boot_mem.get().addrs.crash_report
+            } else {
+                0
+            },
+            crash_report_size: if crashcat_queue(fw_family) {
+                CRASH_REPORT_BYTES as u32
+            } else {
+                0
+            },
             ring_pages: GSP_RING_PAGES,
             max_poll_iters: GSP_BOOT_POLL_ITERS,
             confidential_compute: false,

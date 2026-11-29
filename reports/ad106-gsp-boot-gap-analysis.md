@@ -606,3 +606,17 @@ Stock sequence, compared with ours:
 - Conclusion: register-level comparison has hit the limit of what mmiotrace can show. The remaining unknown is the content of
   GSP-visible memory and anything the open driver does that is not an MMIO write (PCI config accesses, memory mappings/IOMMU
   attributes, cache coherence of the DMA pages).
+
+## More divergences found by reading what the stock driver polls and allocates (CrashCat, signature)
+
+- Signature section: reference `_kgspGetSectionNameForPrefix` builds `.fwsignature_` + chip family; Ada = `ad10x`, which is what
+  `signature_section_name` selects and what `gsp_ga10x.bin` contains. No discrepancy.
+- Register `0x110094`, which the stock driver polled ~4000 times while waiting for the status queue (our code never read it), is
+  `NV_PFALCON_FALCON_DEBUGINFO`, the CrashCat doorbell (`kgspHealthCheck_TU102` -> `crashcatEngineGetNextCrashReport`). It reads 0
+  throughout in the stock trace. Stage B now samples DEBUGINFO for 3 s and reads the crash-report buffer (notes 475300a3..ac), so a
+  crash report written by GspRmBoot/GSP-RM would be visible instead of looking like silence.
+- **We passed a crash-report queue the stock driver does not pass on Ada.** `kgspGetCrashcatSysmemBufferSize` is 4096 only for
+  GB20x/GR10x; `_b2b553` returns 0 for every other chip, so `kcrashcatEngineConfigure` allocates no queue and
+  `kgspPopulateWprMeta_TU102` leaves `sysmemAddrOfCrashReportQueue` and `sizeOfCrashReportQueue` at 0. We sent a 4 KiB queue (address +
+  size). GspRmBoot/GSP-RM seeing a queue it should not have is a plausible source of a silent stall. Fixed: both fields are now 0
+  except for GB20x (`crashcat_queue`). Not yet run on hardware.
