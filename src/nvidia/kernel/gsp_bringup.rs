@@ -188,6 +188,7 @@ extern "C" {
     fn nv_rs_bringup_note(pci: *mut c_void, code: u32, value: u32);
     fn nv_rs_os_busy_us(microseconds: u32);
     fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
+    fn nv_rs_clock_system_time(seconds: *mut u32, microseconds: *mut u32);
     fn nv_rs_pci_bar0_info(pci: *mut c_void, mapped: *mut u64, physical: *mut u64, bytes: *mut u64) -> i32;
     fn nv_rs_pci_read32(pci: *mut c_void, offset: u64, value: *mut u32) -> i32;
     fn nv_rs_pci_write32(pci: *mut c_void, offset: u64, value: u32) -> i32;
@@ -1455,6 +1456,16 @@ unsafe fn run_stage_b(
         nv_rs_bringup_note(pci, NOTE_GSP_FLUSH_ADDR, a as u32);
         // PCIe device control via the config mirror: the stock driver writes 0x293f here (0x88080) before the boot.
         nv_rs_bringup_note(pci, NOTE_GSP_FLUSH_ADDR + 0x10, host.read32(0x0008_8080).unwrap_or(0xdead_dead));
+    }
+    // `tmrSetCurrentTime`: the stock driver sets PTIMER to the host's wall-clock nanoseconds (TIME_1 = 0x9410 first,
+    // then TIME_0 = 0x9400) before the GSP boot (mmiotrace: 0x9410 = 0x18eca219, 0x9400 = 0x894fba38).
+    {
+        let (mut sec, mut usec) = (0u32, 0u32);
+        nv_rs_clock_system_time(&mut sec, &mut usec);
+        let ns = (u64::from(sec) * 1_000_000 + u64::from(usec)) * 1000;
+        let _ = host.write32(0x0000_9410, (ns >> 32) as u32);
+        let _ = host.write32(0x0000_9400, ns as u32);
+        nv_rs_bringup_note(pci, NOTE_GSP_FLUSH_ADDR + 1, (ns >> 32) as u32);
     }
     // `msgqTxCreate` ends by zeroing the command queue head register.
     let _ = host.write32(NV_PGSP_QUEUE_HEAD_0, 0);
