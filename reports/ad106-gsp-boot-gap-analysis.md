@@ -44,6 +44,15 @@ all alias the cmdq/msgq buffers. The existing "Boot-to-CUDA" tests run against a
 answers the poll loop, so they cannot catch this. The GSP is never started, so the timeout is the
 correct outcome.
 
+## Port progress (offline-verified building blocks, not yet wired into `boot_gsp_rm`)
+
+| Step | Status | Evidence |
+|---|---|---|
+| 1. radix3 page tables (`GspRadix3Layout::build_tables/build`) | done | byte-exact vs transliteration of `kgspCreateRadix3`, table walk, chunked allocation |
+| 4. shared queue layout, `GSP_ARGUMENTS_CACHED`, LibOS init args, log regions (`gsp_init_args.rs`) | done | bytes match the real 620.73.04 C structs (`tools/oracle_gsp_init_args.py`, 2/2) |
+| wiring into `boot_gsp_rm` (chunked DMA, copy image/signature, write args) | next | needs a live run to validate |
+| 2. FWSEC-FRTS, 3. SEC2 Booter Load, 5. real RPC payloads | open | hardware-dependent |
+
 ## Work needed for a real Ada boot
 
 1. Radix3 build + image/signature copy into sysmem DMA.
