@@ -1,15 +1,22 @@
 #!/bin/bash
-# Live takeover test of the RTX 4060 Ti (0000:0b:00.0) by nvidia_rs at bringup=0
-# (software-only gate, no register writes). Must run as root, detached from the
+# Live takeover test of the RTX 4060 Ti (0000:0b:00.0) by nvidia_rs at BRINGUP=<n>
+# (default 0: software-only gate, no register writes; >=1 boots GSP-RM). Must run as root, detached from the
 # desktop session: it stops gdm. Always restores the stock driver and gdm.
 #   sudo systemd-run --unit=nvrs-live --collect bash tools/live_ad106_bringup0.sh
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PCI=0000:0b:00.0
+BRINGUP=${BRINGUP:-0}
+FIRST_OPEN=${FIRST_OPEN:-0}
+HUNG=0
 LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }
 
 restore() {
+    if [ "$HUNG" = 1 ]; then
+        say "STOPPED: first open timed out; NOT touching modules or gdm. Use a TTY/SSH; see AGENTS.md emergency path."
+        return
+    fi
     say "RESTORE: unloading nvidia_rs if loaded"
     if lsmod | grep -q '^nvidia_rs'; then timeout 60 rmmod nvidia_rs 2>&1 | tee -a "$LOG"; fi
     say "RESTORE: loading stock stack"
@@ -43,10 +50,22 @@ done
 lsmod | grep -E '^nvidia' | tee -a "$LOG"
 
 dmesg -C
-say "insmod nvidia_rs pci_target=$PCI bringup=0"
-timeout 120 insmod "$ROOT/kernel-open/nvidia_rs.ko" pci_target=$PCI bringup=0 2>&1 | tee -a "$LOG"
+KLOG="${LOG%.log}.dmesg"
+dmesg -w > "$KLOG" 2>&1 &
+KPID=$!
+say "insmod nvidia_rs pci_target=$PCI bringup=$BRINGUP (live dmesg: $KLOG)"
+timeout 180 insmod "$ROOT/kernel-open/nvidia_rs.ko" pci_target=$PCI bringup=$BRINGUP 2>&1 | tee -a "$LOG"
 say "insmod rc=${PIPESTATUS[0]}"
 sleep 5
+if [ "$FIRST_OPEN" = 1 ]; then
+    NODE=/dev/nvidia-rs-$PCI
+    say "first open of $NODE"
+    timeout 120 python3 -c 'import os,sys; os.close(os.open(sys.argv[1], os.O_RDWR)); print("open ok")' "$NODE" 2>&1 | tee -a "$LOG"
+    rc=${PIPESTATUS[0]}
+    say "first open rc=$rc"
+    [ "$rc" = 124 ] && HUNG=1
+    sleep 3
+fi
 say "---- dmesg after load"
 dmesg | tee -a "$LOG"
 say "---- nodes / driver"
@@ -56,4 +75,5 @@ cat /proc/driver/nvidia*/gpus/*/information 2>/dev/null | tee -a "$LOG"
 say "---- dmesg after settle"
 sleep 5
 dmesg | tail -20 | tee -a "$LOG"
+kill $KPID 2>/dev/null
 # trap restores
