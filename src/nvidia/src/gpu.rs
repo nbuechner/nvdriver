@@ -141,6 +141,7 @@ pub mod thread_timeout;
 pub mod timeout;
 pub mod timer;
 pub mod vbios_devinit;
+pub mod vbios_fwsec;
 pub mod wpr_blob;
 pub mod wpr_shadow;
 

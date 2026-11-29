@@ -102,3 +102,13 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   structs plus transliterations of the reference functions: 9/9 cases match. Still to do for FWSEC:
   read the VBIOS image, find the FWSEC ucode through the BIT falcon-ucode table and parse its descriptor
   (`pFwsecUcode`), then load/run it on the GSP falcon (hardware step).
+- **FWSEC discovery in the VBIOS ported and verified on this card's ROM:** `vbios_fwsec.rs` walks the ROM
+  image chain (`s_locateExpansionRoms`, incl. the `VN`/`NPDS` signatures and the NPDE last-image override),
+  finds the BIT header, follows the falcon-data token to the ucode table, selects the FWSEC entry
+  (`0x85` prod / `0x45` debug), parses the V3 descriptor and applies the reference's bounds checks. V2
+  (Turing/GA100) is parsed but reported unsupported; IFR-prefixed ROMs return NOT_SUPPORTED.
+  On the 4060 Ti's PROM dump (4 images, `expansionRomOffset 0x16200`, 0x9b200 bytes) the FWSEC image is at
+  ROM offset `0x46c58`, 0x10500 bytes, IMEM 0xf700 / DMEM 0xd80, PKC 0xb24, interface 0x1c, ucode id 9,
+  2 signatures (versions 0x3). All 19 fields match `tools/oracle_gsp_vbios.py` (independent Python), and
+  agree with gpu_unlock's `version=3`. The ROM is read from the PROM window (BAR0+0x300000), not
+  sysfs: sysfs returns only the first image. ROM dumps are device data and are not committed.
