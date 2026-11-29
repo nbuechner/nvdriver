@@ -812,6 +812,37 @@ mod tests {
         io.regs.insert(msgq_head_reg(0).unwrap(), *gsp_head);
     }
 
+    /// Runs the real `gsp_ga10x.bin` named by `NV_GSP_FW_FILE` (e.g. the 620.73.04 firmware that
+    /// the stock driver installs) through `prepare_gsp_boot` for AD106. Reads a file only.
+    #[test]
+    #[ignore]
+    fn real_firmware_file_prepares_ad106_boot() {
+        let path = std::env::var("NV_GSP_FW_FILE").expect("set NV_GSP_FW_FILE");
+        let bytes = std::fs::read(path).expect("read firmware");
+        let cfg = GspBootConfig {
+            boot_id: BootId::from_pmc_boot(0x1960_00a1, 0x1960_0000),
+            fb_size: 16 << 30,
+            wpr_meta_dma: 0x1_2345_6000,
+            radix3_elf_dma: 0x2_0000_0000,
+            bootloader_dma: 0x2_1000_0000,
+            bootloader_size: 0x1_0000,
+            signature_dma: 0x2_2000_0000,
+            crash_report_dma: 0x2_3000_0000,
+            crash_report_size: 0x4000,
+            ring_pages: 8,
+            max_poll_iters: 16,
+            confidential_compute: false,
+        };
+        let mut meta = GspFwWprMeta::zeroed();
+        let plan = prepare_gsp_boot(&bytes, &cfg, &mut meta).expect("prepare_gsp_boot");
+        assert!(plan.fwimage_bytes > 0 && plan.signature_bytes > 0);
+        std::println!(
+            "fwimage {} signature {}",
+            plan.fwimage_bytes,
+            plan.signature_bytes
+        );
+    }
+
     #[test]
     fn full_gsp_boot_sequencer_and_rm_control_roundtrip() {
         const RING_PAGES: u32 = 4;
