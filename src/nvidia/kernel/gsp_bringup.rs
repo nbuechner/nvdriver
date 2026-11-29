@@ -118,7 +118,7 @@ const NOTE_GSP_OBS_LOG: u32 = 0x4753_0051;
 const NOTE_GSP_OBS_CMDQ: u32 = 0x4753_0060;
 const NOTE_GSP_OBS_STATQ: u32 = 0x4753_0068;
 /// `msgqRxLink` check of the status-queue header: 0 = valid, else the reference's negative code.
-/// Per log buffer (LOGINIT, LOGINTR, LOGRM, LOGMNOC, LOGDBG, LOGROOT, LOGRMON): non-zero dwords in the first 256 bytes.
+/// Per log buffer (LOGINIT, LOGINTR, LOGRM, LOGMNOC, LOGDBG, LOGROOT, LOGRMON, LOGKRNL): non-zero dwords in the first 256 bytes.
 const NOTE_GSP_OBS_ALLLOGS: u32 = 0x4753_0080;
 const NOTE_GSP_OBS_STATQ_LINK: u32 = 0x4753_0070;
 /// Stage C handshake (`fwsec_stage=4`): 90 status-queue link (0 = linked, else the `msgqRxLink` code, or
@@ -393,7 +393,7 @@ const BM_SIGNATURE: usize = 4;
 const BM_CRASH: usize = 5;
 const BM_BOOTLOADER: usize = 6;
 const BM_LOGS: usize = 7;
-const BM_MAX_LOGS: usize = 7;
+const BM_MAX_LOGS: usize = 8;
 const BM_BINDATA_PT: usize = BM_LOGS + BM_MAX_LOGS;
 const BM_FWSEC: usize = BM_BINDATA_PT + 1;
 const BM_BOOTER_LOAD: usize = BM_FWSEC + 1;

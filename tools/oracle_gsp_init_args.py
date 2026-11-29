@@ -40,10 +40,10 @@ int main(void){
   a.bindataArgs.radix3=0x180000000ULL; a.bindataArgs.size=56128512;
   hex("ARGS_BINDATA",&a,sizeof a);
   LibosMemoryRegionInitArgument l[9]; memset(l,0,sizeof l);
-  const char*names[]={"LOGINIT","LOGINTR","LOGRM","LOGMNOC","LOGDBG","LOGROOT","LOGRMON"};
-  NvU64 sizes[]={0x10000,0x10000,0x10000,0x10000,0x10000,0x1000,0x1000};
+  const char*names[]={"LOGINIT","LOGINTR","LOGRM","LOGMNOC","LOGDBG","LOGROOT","LOGRMON","LOGKRNL"};
+  NvU64 sizes[]={0x10000,0x10000,0x10000,0x10000,0x10000,0x1000,0x1000,0x10000};
   int idx;
-  for(idx=0;idx<7;idx++){l[idx].kind=LIBOS_MEMORY_REGION_CONTIGUOUS;l[idx].loc=LIBOS_MEMORY_REGION_LOC_SYSMEM;
+  for(idx=0;idx<8;idx++){l[idx].kind=LIBOS_MEMORY_REGION_CONTIGUOUS;l[idx].loc=LIBOS_MEMORY_REGION_LOC_SYSMEM;
     l[idx].id8=gen_id(names[idx]);l[idx].pa=0x10000000ULL*(idx+1);l[idx].size=sizes[idx];}
   l[idx].kind=LIBOS_MEMORY_REGION_CONTIGUOUS;l[idx].loc=LIBOS_MEMORY_REGION_LOC_SYSMEM;
   l[idx].id8=gen_id("RMARGS");l[idx].pa=0x20000000ULL;l[idx].size=sizeof a;idx++;

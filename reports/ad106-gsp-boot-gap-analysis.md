@@ -503,3 +503,19 @@ mailbox0, last mailbox1), which shows whether anything on the GSP side moves.
   visibility. The next steps are an offline field-by-field audit of the LibOS init args, GSP_ARGUMENTS_CACHED and the
   radix3 tables against 620.73.04 (we have oracles for the first two against 620.70.06 headers, not 620.73.04), then
   tests with deliberately different variants to see whether any gets a reaction.
+
+## Offline audit of the LibOS init args, GSP_ARGUMENTS_CACHED and radix3 (620.73.04): LOGKRNL was missing
+
+- `GSP_ARGUMENTS_CACHED` and `MESSAGE_QUEUE_INIT_ARGUMENTS` (with and without `bindataArgs`) match the 620.73.04 C structs
+  byte for byte (`tools/oracle_gsp_init_args.py`, compiled against the 620.73.04 headers).
+- **The LibOS init-argument array was missing a region.** `_kgspInitLibosLoggingStructures` registers the seven task logs
+  (INIT, INTR, RM, MNOC, DEBUG, ROOT, RM_STATE_MONITOR) and then, when `kgspHasLibosKernelLogging` is TRUE, an eighth,
+  `LOGKRNL` (64 KiB, the LibOS kernel log). The HAL is TRUE for GA102 and everything newer (so AD106) and FALSE for
+  Turing/GA100. `kgspSetupLibosInitArgs` writes one entry per registered log (`kgspGetLogCount` = 8 for LibOS 3) and then
+  `RMARGS`; we sent 7 logs + `RMARGS` and no `LOGKRNL`. A LibOS kernel that looks its kernel-log region up by id at boot
+  and does not find it can stop before printing anything, which fits every observation (silent GSP, empty buffers).
+  Fixed: `LOGKRNL` added to `LIBOS3_LOG_REGIONS` (8 entries, `RMARGS` now index 8), boot memory allocates 8 log buffers,
+  oracle program and golden updated from the C oracle.
+- Radix3 (`kgspCreateRadix3`): the level sizes and offsets follow the reference's formulas; for the 18.3 MB image: 4463 data
+  pages, 9 level-2 pages, 1 level-1, 1 root = 11 table pages, which is the `0x0009000b` (9 chunks, 11 table pages) our boot
+  memory already reports. No discrepancy found there.

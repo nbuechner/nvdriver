@@ -233,7 +233,7 @@ pub const LIBOS2_LOG_REGIONS: [LogRegionSpec; 2] = [
 ];
 
 /// Same for LibOS 3 (GA102+, Ada, Hopper, Blackwell, Rubin).
-pub const LIBOS3_LOG_REGIONS: [LogRegionSpec; 7] = [
+pub const LIBOS3_LOG_REGIONS: [LogRegionSpec; 8] = [
     LogRegionSpec {
         id: b"LOGINIT",
         bytes: 0x10000,
@@ -261,6 +261,12 @@ pub const LIBOS3_LOG_REGIONS: [LogRegionSpec; 7] = [
     LogRegionSpec {
         id: b"LOGRMON",
         bytes: 0x1000,
+    },
+    // `kgspHasLibosKernelLogging` is TRUE for GA102 and later: `_kgspInitLibosLoggingStructures`
+    // appends the LibOS kernel log (`NV_FIRMWARE_KERNEL_LOG_MEMORY_ID`, 64 KiB) after the tasks.
+    LogRegionSpec {
+        id: b"LOGKRNL",
+        bytes: 0x10000,
     },
 ];
 
@@ -391,7 +397,7 @@ mod tests {
     #[rustfmt::skip]
     const GOLDEN_ARGS_BINDATA_HEX: &str = "47535020c800000002000000000000000000000000000000000045230100000000100000000000000010040000000000180000000010000000000100040000000c000000c10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000800100000000745803000000000000000000000000000000000000000000000000000000000000000000000000";
     #[rustfmt::skip]
-    const GOLDEN_LIBOS3_HEX: &str = "54494e49474f4c0000000010000000000000010000000000010100000000000052544e49474f4c000000002000000000000001000000000001010000000000004d52474f4c000000000000300000000000000100000000000101000000000000434f4e4d474f4c00000000400000000000000100000000000101000000000000474244474f4c0000000000500000000000000100000000000101000000000000544f4f52474f4c000000006000000000001000000000000001010000000000004e4f4d52474f4c00000000700000000000100000000000000101000000000000534752414d5200000000002000000000c8000000000000000101000000000000";
+    const GOLDEN_LIBOS3_HEX: &str = "54494e49474f4c0000000010000000000000010000000000010100000000000052544e49474f4c000000002000000000000001000000000001010000000000004d52474f4c000000000000300000000000000100000000000101000000000000434f4e4d474f4c00000000400000000000000100000000000101000000000000474244474f4c0000000000500000000000000100000000000101000000000000544f4f52474f4c000000006000000000001000000000000001010000000000004e4f4d52474f4c000000007000000000001000000000000001010000000000004c4e524b474f4c00000000800000000000000100000000000101000000000000534752414d5200000000002000000000c8000000000000000101000000000000";
 
     fn hex(bytes: &[u8]) -> std::string::String {
         use std::fmt::Write;
@@ -461,7 +467,7 @@ mod tests {
 
     #[test]
     fn libos3_init_args_match_c_struct_bytes() {
-        let pas: std::vec::Vec<u64> = (1..=7u64).map(|i| 0x1000_0000 * i).collect();
+        let pas: std::vec::Vec<u64> = (1..=8u64).map(|i| 0x1000_0000 * i).collect();
         let mut out = [LibosMemoryRegionInitArgument {
             id8: 0,
             pa: 0,
@@ -478,7 +484,7 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        assert_eq!(n, 8);
+        assert_eq!(n, 9);
         let mut bytes = std::vec![0u8; n * 32];
         assert_eq!(encode_libos_init_args(&out[..n], &mut bytes), Some(n * 32));
         assert!(encode_libos_init_args(&out[..n], &mut bytes[..n * 32 - 1]).is_none());
@@ -487,7 +493,7 @@ mod tests {
 
     #[test]
     fn write_libos_region_reproduces_the_golden_array() {
-        let mut bytes = std::vec![0xEEu8; 8 * 32];
+        let mut bytes = std::vec![0xEEu8; 9 * 32];
         let regions = log_regions_for(GspFirmwareChipFamily::Ad10x);
         for (i, r) in regions.iter().enumerate() {
             write_libos_region(
@@ -515,8 +521,8 @@ mod tests {
     fn libos_version_selects_log_set_and_logging_off_zeroes_sizes() {
         assert_eq!(log_regions_for(GspFirmwareChipFamily::Tu10x).len(), 2);
         assert_eq!(log_regions_for(GspFirmwareChipFamily::Ga100).len(), 2);
-        assert_eq!(log_regions_for(GspFirmwareChipFamily::Ga10x).len(), 7);
-        assert_eq!(log_regions_for(GspFirmwareChipFamily::Ad10x).len(), 7);
+        assert_eq!(log_regions_for(GspFirmwareChipFamily::Ga10x).len(), 8);
+        assert_eq!(log_regions_for(GspFirmwareChipFamily::Ad10x).len(), 8);
         assert!(log_regions_for(GspFirmwareChipFamily::Null).is_empty());
         let mut out = [LibosMemoryRegionInitArgument {
             id8: 0,
