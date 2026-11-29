@@ -51,6 +51,7 @@ use nv_rs_core::{
             SharedQueueLayout, GSP_ARGUMENTS_CACHED_BYTES,
         },
         gsp_rpc::{
+            NV_PGSP_QUEUE_HEAD_0,
             event, func, ContinuationAssembler, DupObjectPayload, FreePayload, GspAbiVersion,
             GspPostNocatRecord, MapMemoryDmaPayload, RmAllocHeader, RmControlHeader,
             UnloadingGuestDriverPayload, ALLOC_ROOT_PAYLOAD_BYTES, DEFAULT_GSP_ABI,
@@ -58,6 +59,7 @@ use nv_rs_core::{
             MSG_ELEM_HEADER_BYTES, MSG_ELEM_HDR_620_NO_ENC, MSG_PAGE_BYTES, RM_ALLOC_HEADER_BYTES,
             RM_CONTROL_HEADER_BYTES, RPC_HEADER_BYTES, UNLOADING_GUEST_DRIVER_V1_BYTES,
         },
+        gsp_msgq::{MsgqError, TxHeader, TX_HEADER_BYTES},
         gsp_sequencer::SequencerHost,
         gsp_transport::{self, GspBootConfig, RingIndices, PRIMARY_QUEUE_ID},
         vbios_fwsec::{parse_fwsec_from_rom, BASE_BIOS_MAX_SIZE},
@@ -110,6 +112,8 @@ const NOTE_GSP_OBS_LOG_NZ: u32 = 0x4753_0050;
 const NOTE_GSP_OBS_LOG: u32 = 0x4753_0051;
 const NOTE_GSP_OBS_CMDQ: u32 = 0x4753_0060;
 const NOTE_GSP_OBS_STATQ: u32 = 0x4753_0068;
+/// `msgqRxLink` check of the status-queue header: 0 = valid, else the reference's negative code.
+const NOTE_GSP_OBS_STATQ_LINK: u32 = 0x4753_0070;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
@@ -626,6 +630,27 @@ unsafe fn build_queue_args_and_logs(
         .ok_or(-22)?;
     bm.write(dma, BM_QUEUE, 0, &ws.tx_payload[..pt_len])?;
 
+    // `msgqTxCreate` for the command queue: the CPU is its sender and writes the header before the
+    // GSP boots (the status queue header is written by the GSP).
+    let cmd_hdr = TxHeader::create(
+        layout.command_queue_bytes as u32,
+        0x1000, // queueElementSizeMin = RM_PAGE_SIZE
+        2,      // queueHeaderAlign
+        12,     // queueElementAlign = RM_PAGE_SHIFT
+    )
+    .map_err(|_| -22)?;
+    {
+        let raw = <&mut [u8; TX_HEADER_BYTES]>::try_from(&mut ws.scratch[..TX_HEADER_BYTES])
+            .map_err(|_| -22)?;
+        cmd_hdr.write_le(raw);
+    }
+    bm.write(
+        dma,
+        BM_QUEUE,
+        layout.command_queue_offset(),
+        &ws.scratch[..TX_HEADER_BYTES],
+    )?;
+
     let args_pa = bm.alloc_at(dma, BM_ARGS, 0x1000)?;
     let mut args = GspArgumentsCached::normal_boot(layout.init_arguments(shared_pa), 0);
     args.bindata_radix3 = bindata.0;
@@ -1089,6 +1114,17 @@ unsafe fn observe_gsp(pci: *mut c_void, dma: &mut LinuxDma, bm: &BootMem) {
             .read_backing(&bm.bufs[BM_QUEUE].backing, offs[q], buf)
             .is_ok()
         {
+            if q == 1 {
+                // `msgqRxLink` validation of the GSP's status-queue header (0 = would link).
+                let hdr = TxHeader::read_le(
+                    <&[u8; TX_HEADER_BYTES]>::try_from(&buf[..TX_HEADER_BYTES]).unwrap_or(&[0; TX_HEADER_BYTES]),
+                );
+                let code = match hdr.check_link(0x8_0000, 0x1000) {
+                    Ok(()) => 0,
+                    Err(MsgqError::Invalid(c)) => c as u32,
+                };
+                nv_rs_bringup_note(pci, NOTE_GSP_OBS_STATQ_LINK, code);
+            }
             let _ = nz_dwords(buf, &mut first);
             let mut i = 0;
             while i < 8 {
@@ -1131,6 +1167,8 @@ unsafe fn run_stage_b(
         chip_id0,
         timeout_us: DEFAULT_TIMEOUT_US,
     };
+    // `msgqTxCreate` ends by zeroing the command queue head register.
+    let _ = host.write32(NV_PGSP_QUEUE_HEAD_0, 0);
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEB_BOOT, 0xffff_ffff);
     let r = bootstrap_normal(host, &plan);
     nv_rs_bringup_note(
