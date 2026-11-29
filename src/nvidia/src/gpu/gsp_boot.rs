@@ -457,6 +457,93 @@ impl GspRadix3Layout {
             pt_bytes,
         })
     }
+
+    /// Number of 4 KiB data pages that follow the page tables in the radix3 buffer.
+    pub const fn data_pages(&self) -> u64 {
+        self.num_pages
+    }
+
+    /// Total bytes of the radix3 buffer: page tables followed by the (page-padded) data
+    /// (`allocSize` in `kgspCreateRadix3` when the data is copied into the radix3 descriptor).
+    pub const fn total_bytes(&self) -> u64 {
+        self.pt_bytes + (self.num_pages << 12)
+    }
+
+    /// Builds only the page-table part (`pt_bytes`) of the radix3 buffer, exactly as
+    /// `kgspCreateRadix3` does (open-gpu-kernel-modules 620.73.04, `kernel_gsp.c`).
+    ///
+    /// Buffer layout: `[lvl0: 1 page][lvl1 pages][lvl2 pages][data pages]`. Level 0 and 1 entries
+    /// are the little-endian bus addresses of the next level's pages; level 2 entries are the bus
+    /// addresses of the data pages. `page_addr(n)` must return the bus address of the `n`-th 4 KiB
+    /// page of the whole buffer (`memdescGetPhysAddrs` with a 4 KiB stride), so the buffer may be
+    /// split across several allocations. `pt` must be exactly `pt_bytes` long; the caller places
+    /// the image at byte offset `pt_bytes` of the buffer (zero-padded to a whole page).
+    pub fn build_tables(
+        &self,
+        pt: &mut [u8],
+        mut page_addr: impl FnMut(u64) -> Option<u64>,
+    ) -> Result<(), nv_rs_abi::NvStatus> {
+        const PAGE: u64 = 0x1000;
+        let invalid = nv_rs_abi::NvStatus::INVALID_ARGUMENT;
+        if pt.len() as u64 != self.pt_bytes
+            || self.lvl0_pages != 1
+            || self.num_pages == 0
+            || self.lvl1_pages != ((self.num_pages - 1) >> 18) + 1
+            || self.lvl2_pages != ((self.num_pages - 1) >> 9) + 1
+            || self.pt_bytes != (self.lvl0_pages + self.lvl1_pages + self.lvl2_pages) * PAGE
+        {
+            return Err(invalid);
+        }
+        // Zap the page tables, then fill the PDE levels (`i < 2` in the reference loop).
+        pt.fill(0);
+        let lvl_pages = [self.lvl0_pages, self.lvl1_pages, self.lvl2_pages];
+        let mut table_off = 0u64; // byte offset of level `i`
+        let mut i = 0usize;
+        while i < 2 {
+            let next_off = table_off + (lvl_pages[i] * PAGE);
+            let mut k = 0u64;
+            while k < lvl_pages[i + 1] {
+                let addr = page_addr((next_off / PAGE) + k).ok_or(invalid)?;
+                let at = (table_off + k * 8) as usize;
+                pt[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+                k += 1;
+            }
+            table_off = next_off;
+            i += 1;
+        }
+        // `table_off` is now level 2's offset; its entries address the data pages.
+        let data_page0 = self.pt_bytes / PAGE;
+        let mut k = 0u64;
+        while k < self.num_pages {
+            let addr = page_addr(data_page0 + k).ok_or(invalid)?;
+            let at = (table_off + k * 8) as usize;
+            pt[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+            k += 1;
+        }
+        Ok(())
+    }
+
+    /// Builds the whole radix3 buffer in `out` (page tables, then `data` zero-padded to a page),
+    /// as `kgspCreateRadix3` does when `pData != NULL`. `out` must be at least
+    /// [`Self::total_bytes`] long.
+    pub fn build(
+        &self,
+        data: &[u8],
+        out: &mut [u8],
+        page_addr: impl FnMut(u64) -> Option<u64>,
+    ) -> Result<(), nv_rs_abi::NvStatus> {
+        let invalid = nv_rs_abi::NvStatus::INVALID_ARGUMENT;
+        match Self::compute(data.len() as u64) {
+            Some(expect) if expect == *self && (out.len() as u64) >= self.total_bytes() => {}
+            _ => return Err(invalid),
+        }
+        let pt = self.pt_bytes as usize;
+        let total = self.total_bytes() as usize;
+        self.build_tables(&mut out[..pt], page_addr)?;
+        out[pt..pt + data.len()].copy_from_slice(data);
+        out[pt + data.len()..total].fill(0);
+        Ok(())
+    }
 }
 
 #[repr(u8)]
@@ -528,6 +615,135 @@ impl LibosMemoryRegionInitArgument {
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+
+    /// Verbatim transliteration of `kgspCreateRadix3_IMPL` (620.73.04) used as the oracle.
+    fn reference_radix3(data: &[u8], page_addr: &dyn Fn(u64) -> u64) -> std::vec::Vec<u8> {
+        const LOG2: u64 = 12;
+        let entries_log2 = LOG2 - 3;
+        let mut n_pages = [0u64; 4];
+        let mut offset = [0u64; 4];
+        n_pages[3] = (data.len() as u64 + 4095) >> LOG2;
+        let mut i = 3;
+        while i > 0 {
+            n_pages[i - 1] = ((n_pages[i] - 1) >> entries_log2) + 1;
+            i -= 1;
+        }
+        let mut total_pages = 0u64;
+        for i in 1..4 {
+            total_pages += n_pages[i - 1];
+            offset[i] = total_pages << LOG2;
+        }
+        assert_eq!(n_pages[0], 1);
+        let pt_size = total_pages << LOG2;
+        let alloc = pt_size + (n_pages[3] << LOG2);
+        let mut buf = std::vec![0u8; alloc as usize];
+        for i in 0..2 {
+            for k in 0..n_pages[i + 1] {
+                let a = page_addr((offset[i + 1] >> LOG2) + k);
+                let at = (offset[i] + k * 8) as usize;
+                buf[at..at + 8].copy_from_slice(&a.to_le_bytes());
+            }
+        }
+        let data_off = offset[3];
+        buf[data_off as usize..data_off as usize + data.len()].copy_from_slice(data);
+        for k in 0..n_pages[3] {
+            let a = page_addr((data_off >> LOG2) + k);
+            let at = (offset[2] + k * 8) as usize;
+            buf[at..at + 8].copy_from_slice(&a.to_le_bytes());
+        }
+        buf
+    }
+
+    fn scattered(n: u64) -> u64 {
+        0x2_0000_0000 + (n * 3 + 1) * 0x1000
+    }
+
+    fn pattern(len: usize) -> std::vec::Vec<u8> {
+        (0..len)
+            .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[2])
+            .collect()
+    }
+
+    #[test]
+    fn radix3_tables_support_data_split_across_chunks() {
+        // Tables in one allocation, image in 2 MiB chunks at unrelated addresses.
+        let len = 18_227_200usize;
+        let layout = GspRadix3Layout::compute(len as u64).unwrap();
+        let pt_pages = layout.pt_bytes / 0x1000;
+        let chunk_base = |c: u64| 0x9_0000_0000u64 + c * 0x40_0000;
+        let addr = move |n: u64| {
+            if n < pt_pages {
+                Some(0x1_0000_0000 + n * 0x1000)
+            } else {
+                let d = n - pt_pages;
+                Some(chunk_base(d / 512) + (d % 512) * 0x1000)
+            }
+        };
+        let mut pt = std::vec![0xAAu8; layout.pt_bytes as usize];
+        layout.build_tables(&mut pt, addr).unwrap();
+        let data = pattern(len);
+        let mut whole = std::vec![0u8; layout.total_bytes() as usize];
+        layout.build(&data, &mut whole, addr).unwrap();
+        assert_eq!(&whole[..pt.len()], &pt[..]);
+        assert!(layout.build_tables(&mut pt[1..], addr).is_err());
+    }
+
+    #[test]
+    fn radix3_build_matches_reference_and_walks_back_to_data() {
+        // 1 byte, exact page, page+1, 512-page boundary +-1, 48 MiB, real 620.73.04 fwimage size.
+        for len in [
+            1usize,
+            4096,
+            4097,
+            512 * 4096,
+            512 * 4096 + 1,
+            513 * 4096,
+            0x300_0000,
+            18_227_200,
+        ] {
+            let data = pattern(len);
+            let layout = GspRadix3Layout::compute(len as u64).unwrap();
+            let mut out = std::vec![0xEEu8; layout.total_bytes() as usize];
+            layout
+                .build(&data, &mut out, |n| Some(scattered(n)))
+                .unwrap();
+            assert_eq!(out, reference_radix3(&data, &scattered), "len {len}");
+
+            // Independent check: walk level0 -> level1 -> level2 for every data page.
+            let rd = |off: u64| {
+                u64::from_le_bytes(out[off as usize..off as usize + 8].try_into().unwrap())
+            };
+            let l1_off = layout.lvl0_pages << 12;
+            let l2_off = (layout.lvl0_pages + layout.lvl1_pages) << 12;
+            let page_of = |addr: u64| (addr - 0x2_0000_0000) / 0x1000 / 3; // inverse of `scattered`
+            for k in 0..layout.num_pages {
+                let l1_page = page_of(rd((k >> 18) * 8));
+                assert_eq!(l1_page, l1_off / 0x1000 + (k >> 18));
+                let l2_idx = (k >> 9) & 0x1ff;
+                let l2_page = page_of(rd(l1_off + (k >> 18) * 0x1000 + l2_idx * 8));
+                assert_eq!(l2_page, l2_off / 0x1000 + (k >> 9));
+                let d_page = page_of(rd(l2_off + (k >> 9) * 0x1000 + (k & 0x1ff) * 8));
+                assert_eq!(d_page, layout.pt_bytes / 0x1000 + k);
+            }
+            let tail = &out[layout.pt_bytes as usize + len..];
+            assert!(
+                tail.iter().all(|&b| b == 0),
+                "tail must be cleared, len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn radix3_build_rejects_bad_inputs() {
+        let data = pattern(5000);
+        let layout = GspRadix3Layout::compute(5000).unwrap();
+        let mut small = std::vec![0u8; layout.total_bytes() as usize - 1];
+        assert!(layout.build(&data, &mut small, Some).is_err());
+        let mut out = std::vec![0u8; layout.total_bytes() as usize];
+        assert!(layout.build(&data[..10], &mut out, Some).is_err());
+        assert!(layout.build(&data, &mut out, |_| None).is_err());
+    }
 
     #[test]
     fn tu102_wpr_layout_matches_nv041392rm_alignments() {
