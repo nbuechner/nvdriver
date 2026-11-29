@@ -334,3 +334,18 @@ note `47530040`. Not yet run on hardware.
 - Next: make the GSP-RM talk: status-queue link, `SET_SYSTEM_INFO`/`SET_REGISTRY` RPCs, wait for the init-done
   message, then a clean unload RPC + Booter Unload. The existing `execute_gsp_boot` path is the place to hook
   `bootstrap_normal`'s real sequence in.
+
+## Stage B, run 4 (hardened script, GSP observation): no GSP-RM output after Booter Load
+
+- Same bootstrap result (`47530030 = 0`), clean unload/FLR cycle, stock driver and gdm restored without a reboot.
+  (Run b3 was lost to a script bug: gnome-shell still held `nvidia_drm`, `rmmod` failed, `tee` masked its status
+  and the FLR recovery ran against a GPU the stock driver still owned; fixed in `11c17b1`.)
+- Observation after 3 s (`47530050 = 0x001e0001`: 30 polls, 1 non-zero dword): LOGINIT holds only the buffer
+  address word we wrote (`0xc3fb0000` at dword 2), and the first 8 dwords of both queue headers are zero. GSP-RM
+  wrote nothing visible. GSP mailbox0 reads 0 afterwards (it was our LibOS args address before Booter and in
+  failed runs), i.e. something consumed/cleared it.
+- The earlier RISC-V CPUCTL snapshot (`0xbadf5720`) used the wrong base (falcon block instead of the falcon2/RISC-V
+  block); fixed so the next run reports CPUCTL (falcon2+0x388), PRIV_ERR_STAT (+0x500), TRACE_WTIDX (+0x408) and
+  the falcon CPUCTL (notes 35, 38, 39, 3a).
+- Open: is the RISC-V running, halted or faulted? Candidates if it is not running: bootloader/manifest offsets in
+  the WPR meta, the libos args, GSP FBIF/DMA setup for sysmem, or GSP-RM waiting for the host.

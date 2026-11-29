@@ -115,7 +115,8 @@ const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
 const NOTE_GSP_STAGEB_BOOT: u32 = 0x4753_0030;
 /// Stage B state after the boot attempt: 31 GSP mailbox0, 32 GSP mailbox1, 33 SEC2 mailbox0,
-/// 34 SEC2 mailbox1, 35 GSP RISC-V CPUCTL, 36 GSP FALCON_OS, 37 WPR2_HI.
+/// 34 SEC2 mailbox1, 35 GSP RISC-V CPUCTL (falcon2 block), 36 GSP FALCON_OS, 37 WPR2_HI,
+/// 38 RISC-V PRIV_ERR_STAT, 39 RISC-V TRACE_WTIDX, 3a falcon CPUCTL.
 const NOTE_GSP_STAGEB_STATE: u32 = 0x4753_0031;
 /// Falcon state at a FWSEC failure (read-only): DMATRFCMD, IRQSTAT, FBIF_CTL, TRANSCFG(0), DMACTL,
 /// CPUCTL, HWCFG2, and DMATRFCMD again after 20 ms.
@@ -1149,9 +1150,12 @@ unsafe fn run_stage_b(
         GSP_FALCON.base + REG_MAILBOX1,
         SEC2_FALCON.base + REG_MAILBOX0,
         SEC2_FALCON.base + REG_MAILBOX1,
-        GSP_FALCON.base + REG2_RISCV_CPUCTL,
+        GSP_FALCON.falcon2_base + REG2_RISCV_CPUCTL,
         GSP_FALCON.base + REG_FALCON_OS,
         PFB_PRI_MMU_WPR2_ADDR_HI,
+        GSP_FALCON.falcon2_base + 0x500, // RISCV_PRIV_ERR_STAT
+        GSP_FALCON.falcon2_base + 0x408, // RISCV_TRACE_WTIDX
+        GSP_FALCON.base + 0x100,         // FALCON_CPUCTL
     ];
     let mut i = 0;
     while i < state.len() {
