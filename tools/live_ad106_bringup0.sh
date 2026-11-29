@@ -14,10 +14,15 @@ EXTRA=""
 # FWSEC_STAGE: 2 = read-only precondition probe; 1 = DANGEROUS stage A (FWSEC-FRTS + Booter Unload teardown).
 [ -n "${FWSEC_STAGE:-}" ] && EXTRA="$EXTRA fwsec_stage=$FWSEC_STAGE"
 HUNG=0
+KEEP=0
 LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }
 
 restore() {
+    if [ "$KEEP" = 1 ]; then
+        say "STOPPED: stage A did not end with WPR2 down (or left no result). NOT reloading the stock driver or gdm: it would refuse to bind. Use a TTY/SSH root shell; recovery is a reboot (sudo sh tools/emergency_reboot.sh --confirm) or a PCI FLR if you approve one."
+        return
+    fi
     if [ "$HUNG" = 1 ]; then
         say "STOPPED: first open timed out; NOT touching modules or gdm. Use a TTY/SSH; see AGENTS.md emergency path."
         return
@@ -70,6 +75,12 @@ if [ "$FIRST_OPEN" = 1 ]; then
     say "first open rc=$rc"
     [ "$rc" = 124 ] && HUNG=1
     sleep 3
+fi
+if [ "${FWSEC_STAGE:-0}" = 1 ]; then
+    sleep 1
+    up=$(dmesg | grep 'bringup note 4753000d' | tail -1 | awk '{print $NF}')
+    say "stage A: WPR2_ADDR_HI after teardown = ${up:-none}"
+    if [ -z "$up" ] || [ "$up" != 00000000 ]; then KEEP=1; fi
 fi
 say "---- dmesg after load"
 dmesg | tee -a "$LOG"
