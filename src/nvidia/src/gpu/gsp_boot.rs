@@ -794,6 +794,41 @@ mod tests {
         );
     }
 
+    /// With the 620.73.04 heap (168 MiB) the live AD106 layout puts the start of WPR2 exactly where the stock driver's
+    /// WPR2 starts (`WPR2_ADDR_LO = 0x03f3f000` read back on this card): 0x3_f3f0_0000. The 580-era 98 MiB heap would
+    /// have started at 0x3_f850_0000.
+    #[test]
+    fn live_ad106_wpr2_start_matches_the_stock_drivers_wpr2_lo() {
+        let mk = |heap: u64| Tu102WprInputs {
+            fb_size: 0x3ffc_u64 << 20,
+            vga_workspace_offset: None,
+            fb_cap_offset: None,
+            top_reserved_size: 0,
+            frts_size: 0x10_0000,
+            sysmem_addr_of_radix3_elf: 0x1000,
+            size_of_radix3_elf: 0x116_e898,
+            sysmem_addr_of_bootloader: 0x2000,
+            size_of_bootloader: 0x9000,
+            bootloader_code_offset: 0,
+            bootloader_data_offset: 0,
+            bootloader_manifest_offset: 0,
+            sysmem_addr_of_signature: 0x3000,
+            size_of_signature: 0x1000,
+            non_wpr_heap_size: 0x10_0000,
+            gsp_fw_heap_size: heap,
+            sysmem_addr_of_crash_report: 0x4000,
+            size_of_crash_report: 0x1000,
+            vgpu_host: false,
+            boost_clocks: true,
+        };
+        let heap = fw_heap_size_620(0x3ffc_u64 << 20, GspFirmwareChipFamily::Ad10x);
+        let m = init_wpr_meta_tu102(&mk(heap)).unwrap();
+        assert_eq!(m.gsp_fw_wpr_start, 0x3_f3f0_0000);
+        assert_eq!(((m.gsp_fw_wpr_start >> 12) << 4) as u32, 0x03f3_f000);
+        let old = init_wpr_meta_tu102(&mk(98 << 20)).unwrap();
+        assert_eq!(old.gsp_fw_wpr_start, 0x3_f850_0000);
+    }
+
     #[test]
     fn tu102_layout_for_the_live_ad106_matches_the_stock_wpr2() {
         let inp = Tu102WprInputs {

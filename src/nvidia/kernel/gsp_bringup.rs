@@ -126,6 +126,8 @@ const NOTE_GSP_OBS_STATQ_LINK: u32 = 0x4753_0070;
 /// `0xffffffff` (none), 93 response status, 94 response data size, 95..98 first four response dwords.
 const NOTE_GSP_HS_LINK: u32 = 0x4753_0090;
 /// Ada scrubber handoff register `NV_PGC6_BSI_SECURE_SCRATCH_15` (0x1180fc) before the boot; bits 31:29 >= 3 = done.
+/// `WPR2_ADDR_LO` after the boot attempt: it should have dropped from the FRTS region to the full GSP WPR start (0x03f3f000 for stock).
+const NOTE_GSP_WPR2_LO: u32 = 0x4753_0042;
 const NOTE_GSP_SCRUBBER: u32 = 0x4753_0041;
 /// GSP mailbox0/1 sampled every 100 ms for 3 s after the start: `(changes << 16) | tries`, then the last mailbox0 and 1.
 const NOTE_GSP_MBOX_SAMPLE: u32 = 0x4753_00a0;
@@ -1420,6 +1422,11 @@ unsafe fn run_stage_b(
             Ok(()) => 0,
             Err(e) => bootstrap_error_code(e),
         },
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_WPR2_LO,
+        host.read32(0x001f_a824).unwrap_or(0xdead_dead),
     );
     if r.is_ok() {
         let (mut last0, mut last1, mut changes, mut n) = (u32::MAX, u32::MAX, 0u32, 0u32);

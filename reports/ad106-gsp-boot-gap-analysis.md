@@ -472,3 +472,16 @@ needed, but stage B now posts it (note 47530041) to confirm at run time.
 
 (a) Stage B now also samples the GSP mailbox0/1 every 100 ms for 3 s after the start (notes 47530a0..a2: changes, last
 mailbox0, last mailbox1), which shows whether anything on the GSP side moves.
+
+## Stage C run 2 (heap 168 MiB, boost flag): GSP still silent, but the layout is now confirmed
+
+- Result unchanged: status queue not linked (`47530090 = 7fffffff`), all log buffers still 1 dword, GSP mailboxes constant 0
+  over 3 s (`475300a0 = 0x0001001e`: one initial value, 30 samples), scrubber handoff `0x621021bb` (field = 3, done). Clean
+  FLR recovery, no reboot.
+- The heap fix is nevertheless confirmed correct: the stock driver's `WPR2_ADDR_LO` on this card is `0x03f3f000`
+  (= 0x3_f3f0_0000), and our corrected layout puts `gspFwWprStart` at exactly 0x3_f3f0_0000 (the old 98 MiB heap would have
+  started at 0x3_f850_0000). A unit test pins this. So `fbSize`, VGA workspace, FRTS, boot binary, ELF, heap and meta
+  guard all agree with the stock driver's WPR2 for this card; the metadata geometry is no longer a suspect.
+- Still open: the GSP does not run observably. Next diagnostic: `WPR2_LO` after the boot attempt (note 47530042). If Booter
+  Load really created the full WPR2 it must read 0x03f3f000 (stock); if it still holds the FRTS-only value, Booter
+  rejected something silently and the GSP never started even though SEC2 reports mailbox 0.
