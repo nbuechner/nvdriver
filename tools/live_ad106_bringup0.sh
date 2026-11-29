@@ -19,8 +19,18 @@ LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }
 
 restore() {
+    if [ "$KEEP" = 1 ] && [ "${FLR_RECOVERY:-0}" = 1 ] && [ "$HUNG" != 1 ]; then
+        # gpu_unlock ends every boot with a PCI FLR on this card and the stock driver binds fine after it
+        # (post_wpr2 down), so an FLR with no driver bound is the validated way back from "WPR2 left up".
+        say "RECOVERY: WPR2 still up; unloading nvidia_rs and doing a PCI function reset (FLR) of $PCI"
+        lsmod | grep -q '^nvidia_rs' && timeout 60 rmmod nvidia_rs 2>&1 | tee -a "$LOG"
+        echo 1 > "/sys/bus/pci/devices/$PCI/reset" 2>&1 | tee -a "$LOG"
+        say "FLR rc=$? ; waiting for the device to settle"
+        sleep 3
+        KEEP=0
+    fi
     if [ "$KEEP" = 1 ]; then
-        say "STOPPED: stage A did not end with WPR2 down (or left no result). NOT reloading the stock driver or gdm: it would refuse to bind. Use a TTY/SSH root shell; recovery is a reboot (sudo sh tools/emergency_reboot.sh --confirm) or a PCI FLR if you approve one."
+        say "STOPPED: stage A did not end with WPR2 down (or left no result). NOT reloading the stock driver or gdm: it would refuse to bind. Use a TTY/SSH root shell; recovery is a reboot (sudo sh tools/emergency_reboot.sh --confirm), or rerun with FLR_RECOVERY=1 to try a PCI FLR first."
         return
     fi
     if [ "$HUNG" = 1 ]; then

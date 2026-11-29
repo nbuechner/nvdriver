@@ -253,3 +253,29 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
   `gpu_unlock` also manages that bit). After the previous driver unbound, `COMMAND.MASTER` is clear, so every
   GPU-initiated DMA is blocked. Fix: enable it right after the DMA context is created, clear it on failure.
 - The 50 us polling step stays (it matches gpu_unlock and makes timeouts real time) but was not the fix.
+
+## Stage A, fourth run (bus mastering enabled): FWSEC-FRTS works on the real card
+
+- `47530016 = 0x09000425`: phase 9, all 1061 plan steps done. `4753000a = 0`: every result check passed (no FRTS
+  error code, WPR2 created, at the requested FRTS offset). `4753000b = 0x00207e00` = WPR2_ADDR_HI after FWSEC.
+  This is the first successful execution of the ported FWSEC sequence (reset, secure IMEM + DMEM DMA, PKC/RSA3K
+  parameters, start, halt, checks) on hardware. The only fix needed since the first run was enabling PCI bus
+  mastering.
+- The reference teardown did **not** recover: Booter Unload ran but returned `mailbox0 = 0x29`
+  (`4753000c = 0x00020029`) and WPR2 stayed up (`4753000d = 0x00207e00`). The model had assumed Booter Unload
+  clears an FRTS-only WPR2; it does not (the reference runs it only after a Booter Load, which creates the
+  full WPR2 layout). The script's guard correctly refused to reload the stock driver (black screen) and a
+  reboot was needed.
+- Validated recovery: `gpu_unlock` ends every boot with a PCI FLR on this card (`stage=flr
+  post_wpr2=0x1ffffe00:0x0`) and the stock driver binds normally afterwards. The live script now has an opt-in
+  `FLR_RECOVERY=1` that does the same (rmmod nvidia_rs, `echo 1 > .../reset`) before restoring the stock driver.
+- Next: stage B = FWSEC, reset into RISC-V, LibOS args, Booter Load, `FALCON_OS`, RISC-V active check, then
+  Booter Unload (now in the state it is designed for), with FLR as the fallback.
+
+## gpu_unlock 3.0.0-beta on this host (first boot)
+
+- It wrote the tensor selectors at the corrected addresses (`0x82381c = 0x88888888`, `0x823820 = 0x8`) and the
+  overrides service and VRAM hwmon (`8 VRAM temperatures as hwmon4`) worked, but its new final memory
+  configuration step was rejected (`-34`, `unlock_transaction_handover`), so it logged `unlock failed (-34)`
+  after its FLR. WPR2 was down and the stock driver bound normally. 2.0.0 logged a clean "unlocked" on the same
+  card. Whether the unlock persisted after the failed handover is not known.
