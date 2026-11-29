@@ -47,6 +47,7 @@ pub mod engine_set_tables;
 pub mod falcon_boot;
 pub mod falcon_imem;
 pub mod falcon_ls_start;
+pub mod falcon_prims;
 pub mod fecs_mailbox;
 pub mod firmware_pack;
 pub mod firmware_signature;

@@ -10,7 +10,7 @@ import json, os, re, subprocess, sys, tempfile
 
 ROOT = os.environ.get("OPEN_GPU_ROOT", "/home/geodd/open-gpu-kernel-modules")
 HERE = os.path.dirname(os.path.abspath(__file__))
-RS = os.path.join(HERE, "..", "src", "nvidia", "src", "gpu", "hs_falcon.rs")
+RS = [os.path.join(HERE, "..", "src", "nvidia", "src", "gpu", f) for f in ("hs_falcon.rs", "falcon_prims.rs")]
 
 C = r'''
 #include <stdio.h>
@@ -21,6 +21,10 @@ C = r'''
 #include "published/ampere/ga102/dev_falcon_second_pri.h"
 #include "published/ampere/ga102/dev_fbif_v4.h"
 #include "published/ampere/ga102/dev_gsp.h"
+#include "published/ampere/ga102/dev_sec_pri.h"
+#include "published/ampere/ga102/dev_riscv_pri.h"
+#include "published/ampere/ga102/dev_falcon_v4_addendum.h"
+#include "published/ampere/ga100/dev_fuse.h"
 #define P(k,v) printf("%s %x\n",k,(unsigned)(v))
 int main(void){
   NvU32 dmaCmd = 0;
@@ -52,6 +56,18 @@ int main(void){
   P("REG_BROM_UCODE_ID", NV_PFALCON2_FALCON_BROM_CURR_UCODE_ID); P("REG_MOD_SEL", NV_PFALCON2_FALCON_MOD_SEL);
   P("MOD_SEL_RSA3K", NV_PFALCON2_FALCON_MOD_SEL_ALGO_RSA3K);
   P("GSP_FALCON2_BASE", NV_FALCON2_GSP_BASE); P("SEC_FALCON2_BASE", NV_FALCON2_SEC_BASE);
+  P("REG_FALCON_RM", NV_PFALCON_FALCON_RM); P("REG_CPUCTL", NV_PFALCON_FALCON_CPUCTL); P("REG_DMACTL", NV_PFALCON_FALCON_DMACTL);
+  P("REG_HWCFG2", NV_PFALCON_FALCON_HWCFG2); P("REG_CPUCTL_ALIAS", NV_PFALCON_FALCON_CPUCTL_ALIAS);
+  P("REG_ENGINE_GSP", NV_PGSP_FALCON_ENGINE - 0x110000u); P("REG_ENGINE_SEC", NV_PSEC_FALCON_ENGINE - 0x840000u);
+  P("CPUCTL_STARTCPU", DRF_SHIFTMASK(NV_PFALCON_FALCON_CPUCTL_STARTCPU)); P("CPUCTL_HALTED", DRF_SHIFTMASK(NV_PFALCON_FALCON_CPUCTL_HALTED));
+  P("CPUCTL_ALIAS_EN", DRF_SHIFTMASK(NV_PFALCON_FALCON_CPUCTL_ALIAS_EN)); P("CPUCTL_ALIAS_STARTCPU", DRF_SHIFTMASK(NV_PFALCON_FALCON_CPUCTL_ALIAS_STARTCPU));
+  P("HWCFG2_RISCV", DRF_SHIFTMASK(NV_PFALCON_FALCON_HWCFG2_RISCV)); P("HWCFG2_MEM_SCRUBBING", DRF_SHIFTMASK(NV_PFALCON_FALCON_HWCFG2_MEM_SCRUBBING));
+  P("HWCFG2_RESET_READY", DRF_SHIFTMASK(NV_PFALCON_FALCON_HWCFG2_RESET_READY));
+  P("ENGINE_RESET", DRF_SHIFTMASK(NV_PGSP_FALCON_ENGINE_RESET)); P("ENGINE_RESET_SEC", DRF_SHIFTMASK(NV_PSEC_FALCON_ENGINE_RESET));
+  P("REG_FBIF_CTL", NV_PFALCON_FBIF_CTL); P("FBIF_CTL_ALLOW", DRF_SHIFTMASK(NV_PFALCON_FBIF_CTL_ALLOW_PHYS_NO_CTX));
+  P("REG2_BCR_CTRL", NV_PRISCV_RISCV_BCR_CTRL); P("BCR_CTRL_VALID", DRF_SHIFTMASK(NV_PRISCV_RISCV_BCR_CTRL_VALID));
+  P("BCR_CTRL_CORE_SELECT", DRF_SHIFTMASK(NV_PRISCV_RISCV_BCR_CTRL_CORE_SELECT));
+  P("FUSE_GSP_UCODE1", NV_FUSE_OPT_FPF_GSP_UCODE1_VERSION); P("FUSE_SEC2_UCODE1", NV_FUSE_OPT_FPF_SEC2_UCODE1_VERSION);
   return 0;}
 '''
 
@@ -68,7 +84,7 @@ def main():
         for k, v in c.items():
             print(k, v)
         return
-    golden = dict(re.findall(r'const GOLDEN_(\w+): u32 = (0x[0-9a-f_]+);', open(RS).read()))
+    golden = dict(re.findall(r'const GOLDEN_(\w+): u32 = (0x[0-9a-f_]+);', "".join(open(f).read() for f in RS)))
     golden = {k: format(int(v.replace("_", ""), 16), "x") for k, v in golden.items()}
     diffs = [{"case": k, "rust": golden.get(k), "c": v} for k, v in c.items() if golden.get(k) != v]
     print(json.dumps({"name": "gsp_hsfalcon_c_parity", "passed": not diffs, "checked": len(c), "diffs": diffs}, indent=2))

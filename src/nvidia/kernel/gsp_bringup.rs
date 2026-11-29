@@ -28,11 +28,17 @@ use nv_rs_core::{
     dma::{Backend, Backing, DeviceMapping},
     gpu::{
         chip_arch::{ArchFamily, BootId},
+        falcon_prims::{read_ucode_fuse_version, FalconHost, FuseEngine},
+        fwsec::{
+            encode_frts_cmd, patch_interface_data, select_hs_signature_offset, CMD_FRTS,
+            FRTS_CMD_BYTES,
+        },
         gsp_boot::{
             GspFirmwareChipFamily, GspFwWprMeta, GspRadix3Layout, LibosMemoryRegionKind,
             LibosMemoryRegionLoc,
         },
         gsp_image,
+        hs_falcon::{launch_ops, GSP as GSP_FALCON},
         nomem,
         gsp_init_args::{
             init_log_buffer, log_regions_for, rmargs_index, write_libos_region, GspArgumentsCached,
@@ -48,6 +54,7 @@ use nv_rs_core::{
         },
         gsp_sequencer::SequencerHost,
         gsp_transport::{self, GspBootConfig, RingIndices, PRIMARY_QUEUE_ID},
+        vbios_fwsec::{parse_fwsec_from_rom, BASE_BIOS_MAX_SIZE},
         registers::RegisterIo,
     },
 };
@@ -76,6 +83,11 @@ const NOTE_GSP_UNLOAD: u32 = 0x4753_0005;
 const NOTE_GSP_BOOTMEM: u32 = 0x4753_0006;
 /// `ucodes_*.bin` bindata radix3: `(chunks << 16) | pt_pages`, or `0x8000_0000 | errno`.
 const NOTE_GSP_BINDATA: u32 = 0x4753_0007;
+/// FWSEC prepared (never executed here): number of planned falcon operations, or
+/// `0x8000_0000 | errno`.
+const NOTE_GSP_FWSEC: u32 = 0x4753_0008;
+/// `NV_PROM_DATA`: the VBIOS window in BAR0.
+const PROM_DATA: u32 = 0x0030_0000;
 
 static mut GSP_ABI: GspAbiVersion = DEFAULT_GSP_ABI;
 
@@ -300,7 +312,8 @@ const BM_BOOTLOADER: usize = 6;
 const BM_LOGS: usize = 7;
 const BM_MAX_LOGS: usize = 7;
 const BM_BINDATA_PT: usize = BM_LOGS + BM_MAX_LOGS;
-const BM_CHUNKS: usize = BM_BINDATA_PT + 1;
+const BM_FWSEC: usize = BM_BINDATA_PT + 1;
+const BM_CHUNKS: usize = BM_FWSEC + 1;
 /// The image is split into 2 MiB coherent allocations (page-table entries map each 4 KiB page),
 /// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB in total for
 /// the GSP-RM image and the `ucodes_*.bin` image (9 + 27 chunks for 620.73.04 Ada).
@@ -644,6 +657,82 @@ unsafe fn prepare_boot_memory(
     })
 }
 
+/// What [`prepare_fwsec`] produced. Nothing has been executed on the falcon.
+#[derive(Clone, Copy)]
+struct FwsecPrepared {
+    op_count: u32,
+}
+
+/// Reads the VBIOS from the PROM window, finds FWSEC, patches the FRTS command and the signature for
+/// this part's fuse version into a copy of the ucode, and stores it in DMA memory. The launch plan
+/// is generated (and counted) but not run.
+///
+/// # Safety
+/// `host` must hold the GPU register lock; the GSP is not running.
+#[inline(never)]
+unsafe fn prepare_fwsec(
+    host: &mut KernelSequencerHost<'_>,
+    dma: &mut LinuxDma,
+    bm: &mut BootMem,
+    frts_offset: u64,
+) -> Result<FwsecPrepared, i32> {
+    // `kvbiosPrepareFwsecCmd`: an FRTS command needs a non-zero offset.
+    if frts_offset == 0 {
+        return Err(-22);
+    }
+    // 1. The whole PROM window (the reference reads only up to `biosSize`; these are plain reads).
+    let mut rom = HeapBytes::new(BASE_BIOS_MAX_SIZE as usize)?;
+    {
+        let buf = rom.as_mut_slice();
+        let mut i = 0usize;
+        while i < buf.len() {
+            let w = host.read32(PROM_DATA + i as u32).map_err(status_errno)?;
+            buf[i..i + 4].copy_from_slice(&w.to_le_bytes());
+            i += 4;
+        }
+    }
+    // 2. FWSEC (production variant) from the ROM.
+    let (_chain, uc) = parse_fwsec_from_rom(rom.as_mut_slice(), false).map_err(status_errno)?;
+    // 3. Signature for this part's fuse version.
+    let fuse = read_ucode_fuse_version(host, FuseEngine::Gsp, uc.ucode_id).map_err(status_errno)?;
+    let sig_off = select_hs_signature_offset(
+        fuse,
+        uc.vbios_sig_versions,
+        uc.sig_size,
+        uc.signatures_total_size,
+    )
+    .map_err(status_errno)?;
+    // 4. Patched copy of the ucode image.
+    let mut img = HeapBytes::new(uc.size as usize)?;
+    {
+        let r = rom.as_mut_slice();
+        let image = &r[uc.image_offset as usize..(uc.image_offset + uc.size) as usize];
+        nomem::copy(img.as_mut_slice(), image);
+        let data = uc.data_offset as usize;
+        let mut cmd = [0u8; FRTS_CMD_BYTES];
+        encode_frts_cmd(frts_offset, &mut cmd);
+        // `pUcode->dmemSize` is the mapped-data size the reference passes.
+        let dmem = &mut img.as_mut_slice()[data..data + uc.dmem_size as usize];
+        patch_interface_data(dmem, CMD_FRTS, &cmd, uc.interface_offset).map_err(status_errno)?;
+        let sig_src = (uc.signatures_offset + sig_off) as usize;
+        let sig_dst = data + uc.hs_sig_dmem_addr as usize;
+        nomem::copy(
+            &mut img.as_mut_slice()[sig_dst..sig_dst + uc.sig_size as usize],
+            &r[sig_src..sig_src + uc.sig_size as usize],
+        );
+    }
+    // 5. Into DMA memory (the GSP falcon would read it from here).
+    let image_pa = bm.alloc_at(dma, BM_FWSEC, uc.size as u64)?;
+    bm.write(dma, BM_FWSEC, 0, img.as_mut_slice())?;
+    // 6. The launch plan, counted only.
+    let mut op_count = 0u32;
+    launch_ops(&uc.boot_from_hs(), &GSP_FALCON, image_pa, None, None, &mut |_| {
+        op_count += 1
+    })
+    .map_err(status_errno)?;
+    Ok(FwsecPrepared { op_count })
+}
+
 struct KernelSequencerHost<'a> {
     regs: &'a mut LockedGpuRegisters,
     reg_save_area: [u32; 8],
@@ -672,6 +761,12 @@ impl SequencerHost for KernelSequencerHost<'_> {
     }
     fn core_op(&mut self, _op: u32) -> Result<(), NvStatus> {
         Ok(())
+    }
+}
+
+impl FalconHost for KernelSequencerHost<'_> {
+    fn delay_us(&mut self, us: u32) {
+        unsafe { nv_rs_os_busy_us(us) };
     }
 }
 
@@ -1723,6 +1818,26 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
         }
         dma.flush_backing(&wpr_dma.backing).map_err(|e| e.0)?;
         unsafe { nv_rs_bringup_note(pci, NOTE_GSP_STAGE, 2) };
+
+        // FWSEC preparation: informational, never fatal, never executed.
+        {
+            let mut fw_host = KernelSequencerHost {
+                regs: &mut guard,
+                reg_save_area: [0; 8],
+            };
+            let note = match unsafe {
+                prepare_fwsec(
+                    &mut fw_host,
+                    &mut dma,
+                    boot_mem.get(),
+                    state.wpr_meta.frts_offset,
+                )
+            } {
+                Ok(p) => p.op_count,
+                Err(e) => 0x8000_0000 | (e as u32 & 0xffff),
+            };
+            unsafe { nv_rs_bringup_note(pci, NOTE_GSP_FWSEC, note) };
+        }
 
         let mut host = KernelSequencerHost {
             regs: &mut guard,

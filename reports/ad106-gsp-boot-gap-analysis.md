@@ -125,3 +125,17 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   run. `tools/oracle_gsp_hsfalcon.py`: 24/24 register/command values match the real GA102 headers.
   For this card FWSEC launches with imem 0xf700 (247 blocks) + dmem 0xd80 (14 blocks).
 - **gpu_unlock** on this host was updated to 3.0.0-beta (reboot pending); see the session notes.
+- **Falcon primitives ported (model-tested):** `falcon_prims.rs` has `kflcnReset` for GA102-class falcons
+  (pre-reset wait on `HWCFG2.RESET_READY` with the 150 us non-fatal timeout, the `FALCON_ENGINE` reset pulse
+  with 10 propagation reads per edge, scrubbing wait, switch-to-falcon through `BCR_CTRL`, `FALCON_RM` =
+  chip id), `kflcnDisableCtxReq`, `kflcnStartCpu` (alias register when `ALIAS_EN`), `kflcnWaitForHalt`,
+  `read_ucode_fuse_version` (highest set bit index + 1 of the FPF register; `gpu_unlock` logs `fuse=0x1`
+  for this card, which selects the second FWSEC signature) and `run_ops` for `HsOp` plans. They go
+  through a `FalconHost` trait and are tested against a model falcon (10 tests); 47/47 register and field
+  constants match the real headers (`tools/oracle_gsp_hsfalcon.py`).
+- **FWSEC preparation wired into `boot_gsp_rm` (not executed):** after the WPR metadata is built, the driver
+  reads the PROM window (BAR0 + 0x300000, read-only), parses FWSEC, picks the signature from the fuse
+  version, patches the FRTS command (offset from `GspFwWprMeta.frts_offset`, refused if 0) and the
+  signature into a copy of the image, stores it in DMA memory, and counts the planned launch operations.
+  Informational only: new note `47530008` = op count (expected 261 DMA blocks' worth) or
+  `0x80000000 | errno`. No falcon register is written by this step.
