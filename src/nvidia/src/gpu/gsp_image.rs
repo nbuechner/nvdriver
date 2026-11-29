@@ -128,6 +128,24 @@ pub const fn ucodes_filename_cstr_for_abi(
     }
 }
 
+/// NUL-terminated `request_firmware` path of the per-chip boot-ucode container written by
+/// `tools/extract_gsp_bindata.py` (Booter Load/Unload and GspRmBoot). These ucodes are compiled into
+/// NVIDIA's kernel module rather than shipped as files, so this container is produced locally.
+pub const fn boot_bin_filename_cstr_for_abi(
+    family: GspFirmwareChipFamily,
+    abi: GspAbiVersion,
+) -> Option<&'static [u8]> {
+    match (family, abi) {
+        (_, GspAbiVersion::R580) => None,
+        (GspFirmwareChipFamily::Tu10x, _) => Some(b"nvidia-rs/620.73.04/gsp_boot_tu102.bin\0"),
+        (GspFirmwareChipFamily::Tu11x, _) => Some(b"nvidia-rs/620.73.04/gsp_boot_tu116.bin\0"),
+        (GspFirmwareChipFamily::Ga100, _) => Some(b"nvidia-rs/620.73.04/gsp_boot_ga100.bin\0"),
+        (GspFirmwareChipFamily::Ga10x, _) => Some(b"nvidia-rs/620.73.04/gsp_boot_ga102.bin\0"),
+        (GspFirmwareChipFamily::Ad10x, _) => Some(b"nvidia-rs/620.73.04/gsp_boot_ad102.bin\0"),
+        _ => None,
+    }
+}
+
 /// Returns the Linux `request_firmware` relative path for `family` (580.178.04 compat).
 pub const fn firmware_filename(family: GspFirmwareChipFamily) -> Option<&'static str> {
     firmware_filename_for_abi(family, GspAbiVersion::R580)
@@ -439,6 +457,18 @@ mod tests {
         );
         assert!(
             ucodes_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R580)
+                .is_none()
+        );
+        assert_eq!(
+            boot_bin_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R620),
+            Some(&b"nvidia-rs/620.73.04/gsp_boot_ad102.bin\0"[..])
+        );
+        assert!(
+            boot_bin_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R580)
+                .is_none()
+        );
+        assert!(
+            boot_bin_filename_cstr_for_abi(GspFirmwareChipFamily::Gh100, GspAbiVersion::R620)
                 .is_none()
         );
     }

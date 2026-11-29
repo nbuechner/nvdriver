@@ -176,3 +176,20 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
   36864). The kernel still passes zeros and the 64 KiB placeholder until the `gsp_boot_<chip>.bin`
   container is loaded through `request_firmware` (next step).
 - Oracle: 60/60 register and field constants match the real headers.
+
+## Boot container in the kernel and the opt-in stage A (built; not run)
+
+- `boot_gsp_rm` loads `nvidia-rs/620.73.04/gsp_boot_<chip>.bin` (written locally by
+  `tools/extract_gsp_bindata.py`; installed for AD102 at `/lib/firmware/nvidia-rs/620.73.04/`). With it, the
+  bootloader buffer is the real GspRmBoot image (note `4753000e` = its size) and the WPR metadata gets its
+  code/data/manifest offsets; Booter Load and Unload are prepared (images in DMA, signature chosen by the
+  SEC2 fuse version; note `4753000f` = 1). Without the file, the old placeholder path is kept.
+- New module parameter **`fwsec_stage`** (default 0, DANGEROUS): `1` runs stage A on first open - FWSEC-FRTS,
+  note the WPR2 state, the reference teardown (GSP reset + Booter Unload), note the WPR2 state again, then
+  the open fails with ECANCELED. Notes: `4753000a` FWSEC result (`0xffffffff` = about to run, `0` = ok),
+  `4753000b` WPR2_ADDR_HI after FWSEC, `4753000c` teardown result (`0xffffffff` about to run, `0` done,
+  `1` skipped), `4753000d` WPR2_ADDR_HI after teardown. It refuses (EINVAL, nothing touched) unless the
+  FWSEC image, both Booters and an Ad10x part are all ready.
+- Kernel checker passes (largest stack 1000, no GOT). To get there: prepared geometries and the boot
+  addresses live in the heap `BootMem`, the stage logic is one `#[inline(never)]` function, and name lookups
+  in the container compare byte by byte.

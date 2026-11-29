@@ -77,6 +77,40 @@ impl<'a> BootBinContainer<'a> {
         Some((&raw[..end], blob))
     }
 
+    /// Blob whose name is the concatenation of `parts` (compared without building the string).
+    pub fn get_parts(&self, parts: &[&[u8]]) -> Option<&'a [u8]> {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let mut i = 0;
+        while i < self.count {
+            if let Some((n, blob)) = self.entry(i) {
+                if n.len() == total {
+                    let mut at = 0;
+                    let mut ok = true;
+                    for p in parts {
+                        // Byte loop with `black_box` so it cannot become a `memcmp` call.
+                        let mut k = 0;
+                        while k < p.len() {
+                            if core::hint::black_box(n[at + k]) != p[k] {
+                                ok = false;
+                                break;
+                            }
+                            k += 1;
+                        }
+                        if !ok {
+                            break;
+                        }
+                        at += p.len();
+                    }
+                    if ok {
+                        return Some(blob);
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
     /// Blob named `"<Archive>/<LABEL>"`, e.g. `"BooterLoadUcode/IMAGE_PROD"`.
     pub fn get(&self, name: &str) -> Option<&'a [u8]> {
         let mut i = 0;
@@ -266,6 +300,24 @@ pub struct BootFromHs {
     pub engine_id_mask: u32,
 }
 
+impl BootFromHs {
+    /// All-zero placeholder (never valid for a launch: `size == 0`).
+    pub const EMPTY: Self = Self {
+        size: 0,
+        code_offset: 0,
+        imem_size: 0,
+        imem_pa: 0,
+        imem_va: 0,
+        data_offset: 0,
+        dmem_size: 0,
+        dmem_pa: 0,
+        dmem_va: FLCN_DMEM_VA_INVALID,
+        hs_sig_dmem_addr: 0,
+        ucode_id: 0,
+        engine_id_mask: 0,
+    };
+}
+
 impl BooterUcodeInfo {
     /// The boot-from-HS view: `codeOffset = imemVa = appCodeOffset`, `imemSize = appCodeSize`,
     /// `dataOffset = osDataOffset`, `dmemSize = osDataSize`, `hsSigDmemAddr = patchLoc - dataOffset`,
@@ -320,26 +372,18 @@ fn patch_signature(
     Ok(sig_index)
 }
 
-/// Looks up `"<archive>/<label>[_<variant>]"`.
+/// Looks up `"<archive>/<label>[_<variant>]"` by comparing the entry names piecewise, so no name
+/// buffer (and no `memcpy`) is needed.
 fn lookup<'a>(
     bin: &BootBinContainer<'a>,
     archive: &str,
     label: &str,
     variant: Option<&str>,
 ) -> Result<&'a [u8], NvStatus> {
-    let mut name = [0u8; NAME_BYTES];
-    let mut n = 0;
     let sep: &[u8] = if variant.is_some() { b"_" } else { b"" };
     let var: &[u8] = variant.map_or(b"", |v| v.as_bytes());
-    for part in [archive.as_bytes(), b"/", label.as_bytes(), sep, var] {
-        if n + part.len() > NAME_BYTES {
-            return Err(INVALID_DATA);
-        }
-        name[n..n + part.len()].copy_from_slice(part);
-        n += part.len();
-    }
-    let s = core::str::from_utf8(&name[..n]).map_err(|_| INVALID_DATA)?;
-    bin.get(s).ok_or(NvStatus::NOT_SUPPORTED)
+    let parts: [&[u8]; 5] = [archive.as_bytes(), b"/", label.as_bytes(), sep, var];
+    bin.get_parts(&parts).ok_or(NvStatus::NOT_SUPPORTED)
 }
 
 fn word(b: &[u8]) -> Result<u32, NvStatus> {
@@ -347,6 +391,25 @@ fn word(b: &[u8]) -> Result<u32, NvStatus> {
         return Err(INVALID_DATA);
     }
     le32(b, 0).ok_or(INVALID_DATA)
+}
+
+/// `(ucodeId, image length)` of a Booter, needed before [`prepare_booter_ucode`] (the SEC2 fuse
+/// version that selects the signature is read for this ucode id, and the output buffer needs the
+/// image length).
+pub fn booter_params(
+    bin: &BootBinContainer<'_>,
+    kind: BooterKind,
+    debug_mode: bool,
+) -> Result<(u32, usize), NvStatus> {
+    let arc = kind.archive();
+    let variant = Some(if debug_mode { "DBG" } else { "PROD" });
+    let image = lookup(bin, arc, "IMAGE", variant)?;
+    let meta = lookup(bin, arc, "PATCH_META", None)?;
+    if meta.len() != 12 {
+        return Err(INVALID_DATA);
+    }
+    // patchMeta { fuseVer, engineId, ucodeId }
+    Ok((le32(meta, 8).ok_or(INVALID_DATA)?, image.len()))
 }
 
 /// Prepares the Booter image for the direct-boot path: selects the DBG or PROD variant, validates
@@ -578,6 +641,18 @@ mod tests {
         assert_eq!(gsp_rm_boot_ucode(&c, false), Err(INVALID_DATA));
         assert_eq!(
             gsp_rm_boot_ucode(&BootBinContainer::parse(&container(&[])).unwrap(), false),
+            Err(NvStatus::NOT_SUPPORTED)
+        );
+    }
+
+    #[test]
+    fn booter_params_report_ucode_id_and_image_length() {
+        let bytes = fake(2);
+        let c = BootBinContainer::parse(&bytes).unwrap();
+        assert_eq!(booter_params(&c, BooterKind::Load, false), Ok((3, 1024)));
+        assert_eq!(booter_params(&c, BooterKind::Load, true), Ok((3, 1024)));
+        assert_eq!(
+            booter_params(&c, BooterKind::Unload, false),
             Err(NvStatus::NOT_SUPPORTED)
         );
     }

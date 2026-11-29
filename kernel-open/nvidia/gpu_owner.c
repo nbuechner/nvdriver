@@ -120,6 +120,14 @@ static bool unlock_ada_tensor;
 module_param(unlock_ada_tensor, bool, 0444);
 MODULE_PARM_DESC(unlock_ada_tensor, "Opt-in Ada Lovelace (RTX 40-series) pre-GSP SM speed-select FP32-accumulate Tensor Core unlock (SS0=0x88888888, SS1=0x8; default: 0)");
 bool nv_rs_unlock_ada_tensor(void) { return unlock_ada_tensor; }
+/* Opt-in staged FWSEC bring-up experiment on Ada. 0 = off (default). 1 = stage A: run FWSEC-FRTS, record
+ * the WPR2 state, run the reference teardown (GSP reset + Booter Unload), record it again, then fail the
+ * first open with ECANCELED. Writes falcon registers on the GPU: only with a root shell open and the
+ * emergency reboot path ready (see AGENTS.md). Requires bringup >= 1 and the boot-ucode container. */
+static unsigned int fwsec_stage;
+module_param(fwsec_stage, uint, 0444);
+MODULE_PARM_DESC(fwsec_stage, "DANGEROUS opt-in Ada bring-up experiment: 1 = run FWSEC-FRTS then Booter Unload teardown on first open (default: 0 = off)");
+unsigned int nv_rs_fwsec_stage(void) { return fwsec_stage; }
 void nv_rs_ada_tensor_unlock_log(u32 gpu_id, u8 status, u32 plm, u32 ss0, u32 ss1)
 {
     pr_info("nvidia_rs: Ada Tensor unlock gpu=0x%08x status=%u plm=0x%08x ss0=0x%08x ss1=0x%08x\n",

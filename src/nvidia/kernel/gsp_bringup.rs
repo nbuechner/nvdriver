@@ -28,10 +28,16 @@ use nv_rs_core::{
     dma::{Backend, Backing, DeviceMapping},
     gpu::{
         chip_arch::{ArchFamily, BootId},
-        falcon_prims::{read_ucode_fuse_version, FalconHost, FuseEngine},
+        booter_run::{teardown, BooterError, UnloadOutcome},
+        falcon_prims::{read_ucode_fuse_version, FalconHost, FuseEngine, DEFAULT_TIMEOUT_US},
         fwsec::{
             encode_frts_cmd, patch_interface_data, select_hs_signature_offset, CMD_FRTS,
-            FRTS_CMD_BYTES,
+            FRTS_CMD_BYTES, PFB_PRI_MMU_WPR2_ADDR_HI,
+        },
+        fwsec_run::{run_fwsec_frts, wpr2_up, FwsecRunError},
+        gsp_bindata::{
+            booter_params, gsp_rm_boot_ucode, prepare_booter_ucode, BootBinContainer, BootFromHs,
+            BooterKind,
         },
         gsp_boot::{
             GspFirmwareChipFamily, GspFwWprMeta, GspRadix3Layout, LibosMemoryRegionKind,
@@ -86,6 +92,15 @@ const NOTE_GSP_BINDATA: u32 = 0x4753_0007;
 /// FWSEC prepared (never executed here): number of planned falcon operations, or
 /// `0x8000_0000 | errno`.
 const NOTE_GSP_FWSEC: u32 = 0x4753_0008;
+/// Stage A (`fwsec_stage=1`) results; see [`run_stage_a`].
+const NOTE_GSP_STAGEA_FWSEC: u32 = 0x4753_000a;
+const NOTE_GSP_STAGEA_WPR2_UP: u32 = 0x4753_000b;
+const NOTE_GSP_STAGEA_TEARDOWN: u32 = 0x4753_000c;
+const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
+/// Boot ucode container: `(bootloader bytes)` or `0x8000_0000 | errno`.
+const NOTE_GSP_BOOTBIN: u32 = 0x4753_000e;
+/// Booter Load/Unload prepared: 1, or `0x8000_0000 | errno`.
+const NOTE_GSP_BOOTERS: u32 = 0x4753_000f;
 /// `NV_PROM_DATA`: the VBIOS window in BAR0.
 const PROM_DATA: u32 = 0x0030_0000;
 
@@ -120,6 +135,7 @@ extern "C" {
     fn nv_rs_pci_read32(pci: *mut c_void, offset: u64, value: *mut u32) -> i32;
     fn nv_rs_pci_write32(pci: *mut c_void, offset: u64, value: u32) -> i32;
     fn nv_rs_unlock_ada_tensor() -> bool;
+    fn nv_rs_fwsec_stage() -> u32;
     fn nv_rs_ada_tensor_unlock_log(gpu_id: u32, status: u8, plm: u32, ss0: u32, ss1: u32);
     fn nv_rs_dyn_bar1_p2p() -> bool;
     fn nv_rs_unpriv_profiling() -> bool;
@@ -193,6 +209,18 @@ impl LoadedGspFirmware {
     unsafe fn request(pci: *mut c_void, family: GspFirmwareChipFamily) -> Result<Self, i32> {
         let name = gsp_image::firmware_filename_cstr_for_abi(family, gsp_abi()).ok_or(-95)?;
         Self::request_named(pci, name)
+    }
+
+    /// The locally generated boot-ucode container (`tools/extract_gsp_bindata.py`), if this family
+    /// has one for the active ABI.
+    unsafe fn request_boot_bin(
+        pci: *mut c_void,
+        family: GspFirmwareChipFamily,
+    ) -> Result<Option<Self>, i32> {
+        match gsp_image::boot_bin_filename_cstr_for_abi(family, gsp_abi()) {
+            Some(name) => Self::request_named(pci, name).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// `ucodes_*.bin`: only the 620 ABI has one (`Ok(None)` otherwise).
@@ -313,7 +341,9 @@ const BM_LOGS: usize = 7;
 const BM_MAX_LOGS: usize = 7;
 const BM_BINDATA_PT: usize = BM_LOGS + BM_MAX_LOGS;
 const BM_FWSEC: usize = BM_BINDATA_PT + 1;
-const BM_CHUNKS: usize = BM_FWSEC + 1;
+const BM_BOOTER_LOAD: usize = BM_FWSEC + 1;
+const BM_BOOTER_UNLOAD: usize = BM_BOOTER_LOAD + 1;
+const BM_CHUNKS: usize = BM_BOOTER_UNLOAD + 1;
 /// The image is split into 2 MiB coherent allocations (page-table entries map each 4 KiB page),
 /// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB in total for
 /// the GSP-RM image and the `ucodes_*.bin` image (9 + 27 chunks for 620.73.04 Ada).
@@ -337,6 +367,15 @@ struct BootBuf {
 
 struct BootMem {
     bufs: [BootBuf; BM_COUNT],
+    /// FWSEC and Booter geometries prepared for launch (plain numbers; zeroed = not prepared).
+    fwsec: BootFromHs,
+    fwsec_pa: u64,
+    booter_load: BootFromHs,
+    booter_load_pa: u64,
+    booter_unload: BootFromHs,
+    booter_unload_pa: u64,
+    /// Addresses and sizes handed to the boot config (zeroed until prepared).
+    addrs: BootAddrs,
 }
 
 impl BootMem {
@@ -444,6 +483,12 @@ struct BootAddrs {
     radix3_pt_pages: u32,
     bindata_chunks: u32,
     bindata_pt_pages: u32,
+    /// From the GSP-RM boot ucode descriptor (placeholders when there is no container).
+    bootloader_size: u32,
+    bootloader_code_offset: u32,
+    bootloader_data_offset: u32,
+    bootloader_manifest_offset: u32,
+    app_version: u32,
 }
 
 /// Locates the GSP-RM image and the chip's signature inside the firmware container and returns
@@ -614,9 +659,10 @@ unsafe fn prepare_boot_memory(
     bm: &mut BootMem,
     fw_bytes: &[u8],
     ucodes: Option<&[u8]>,
+    boot_bin: Option<&[u8]>,
     boot_id: BootId,
     family: GspFirmwareChipFamily,
-) -> Result<BootAddrs, i32> {
+) -> Result<(), i32> {
     let (img_off, img_len, sig_off, sig_len) = locate_image_and_signature(fw_bytes, boot_id)?;
     let (radix3_root, radix3_chunks, radix3_pt_pages) = build_radix3_memory(
         dma,
@@ -641,10 +687,29 @@ unsafe fn prepare_boot_memory(
     let signature = bm.alloc_at(dma, BM_SIGNATURE, (sig_len as u64).div_ceil(0x1000) * 0x1000)?;
     bm.write(dma, BM_SIGNATURE, 0, &fw_bytes[sig_off..sig_off + sig_len])?;
     let crash_report = bm.alloc_at(dma, BM_CRASH, CRASH_REPORT_BYTES)?;
-    let bootloader = bm.alloc_at(dma, BM_BOOTLOADER, BOOTLOADER_PLACEHOLDER_BYTES)?;
+    // The GSP-RM boot ucode (`pGspRmBootUcodeImage`) when the container is available; otherwise the
+    // zeroed placeholder, which cannot boot.
+    let mut bl = (BOOTLOADER_PLACEHOLDER_BYTES as u32, 0u32, 0u32, 0u32, 0u32);
+    let bootloader = match boot_bin {
+        Some(bin) => {
+            let c = BootBinContainer::parse(bin).map_err(status_errno)?;
+            let (image, d) = gsp_rm_boot_ucode(&c, false).map_err(status_errno)?;
+            let pa = bm.alloc_at(dma, BM_BOOTLOADER, (image.len() as u64).div_ceil(0x1000) * 0x1000)?;
+            bm.write(dma, BM_BOOTLOADER, 0, image)?;
+            bl = (
+                image.len() as u32,
+                d.monitor_code_offset,
+                d.monitor_data_offset,
+                d.manifest_offset,
+                d.app_version,
+            );
+            pa
+        }
+        None => bm.alloc_at(dma, BM_BOOTLOADER, BOOTLOADER_PLACEHOLDER_BYTES)?,
+    };
     let libos_args = build_queue_args_and_logs(dma, ws, bm, family, bindata)?;
     bm.flush_all(dma);
-    Ok(BootAddrs {
+    bm.addrs = BootAddrs {
         radix3_root,
         signature,
         libos_args,
@@ -654,13 +719,13 @@ unsafe fn prepare_boot_memory(
         radix3_pt_pages,
         bindata_chunks,
         bindata_pt_pages,
-    })
-}
-
-/// What [`prepare_fwsec`] produced. Nothing has been executed on the falcon.
-#[derive(Clone, Copy)]
-struct FwsecPrepared {
-    op_count: u32,
+        bootloader_size: bl.0,
+        bootloader_code_offset: bl.1,
+        bootloader_data_offset: bl.2,
+        bootloader_manifest_offset: bl.3,
+        app_version: bl.4,
+    };
+    Ok(())
 }
 
 /// Reads the VBIOS from the PROM window, finds FWSEC, patches the FRTS command and the signature for
@@ -675,7 +740,7 @@ unsafe fn prepare_fwsec(
     dma: &mut LinuxDma,
     bm: &mut BootMem,
     frts_offset: u64,
-) -> Result<FwsecPrepared, i32> {
+) -> Result<u32, i32> {
     // `kvbiosPrepareFwsecCmd`: an FRTS command needs a non-zero offset.
     if frts_offset == 0 {
         return Err(-22);
@@ -730,7 +795,181 @@ unsafe fn prepare_fwsec(
         op_count += 1
     })
     .map_err(status_errno)?;
-    Ok(FwsecPrepared { op_count })
+    bm.fwsec = uc.boot_from_hs();
+    bm.fwsec_pa = image_pa;
+    Ok(op_count)
+}
+
+/// One Booter (`s_allocateUcodeFromBinArchive`, boot-from-HS): the image in DMA with the signature for
+/// this part's SEC2 fuse version patched in. Returns the geometry and the image's bus address.
+///
+/// # Safety
+/// `host` must hold the GPU register lock; the GSP is not running.
+#[inline(never)]
+unsafe fn prepare_one_booter(
+    host: &mut KernelSequencerHost<'_>,
+    dma: &mut LinuxDma,
+    bm: &mut BootMem,
+    bin: &BootBinContainer<'_>,
+    kind: BooterKind,
+    slot: usize,
+) -> Result<(BootFromHs, u64), i32> {
+    let (ucode_id, len) = booter_params(bin, kind, false).map_err(status_errno)?;
+    let fuse = read_ucode_fuse_version(host, FuseEngine::Sec2, ucode_id).map_err(status_errno)?;
+    let mut img = HeapBytes::new(len)?;
+    let info =
+        prepare_booter_ucode(bin, kind, false, fuse, img.as_mut_slice()).map_err(status_errno)?;
+    let pa = bm.alloc_at(dma, slot, (info.size as u64).div_ceil(0x1000) * 0x1000)?;
+    bm.write(dma, slot, 0, &img.as_mut_slice()[..info.size as usize])?;
+    Ok((info.boot_from_hs(), pa))
+}
+
+/// Booter Load and Unload for SEC2, stored in `bm`. Nothing has been executed.
+///
+/// # Safety
+/// `host` must hold the GPU register lock; the GSP is not running.
+#[inline(never)]
+unsafe fn prepare_booters(
+    host: &mut KernelSequencerHost<'_>,
+    dma: &mut LinuxDma,
+    bm: &mut BootMem,
+    boot_bin: &[u8],
+) -> Result<(), i32> {
+    let bin = BootBinContainer::parse(boot_bin).map_err(status_errno)?;
+    let (g, pa) = prepare_one_booter(host, dma, bm, &bin, BooterKind::Load, BM_BOOTER_LOAD)?;
+    bm.booter_load = g;
+    bm.booter_load_pa = pa;
+    let (g, pa) = prepare_one_booter(host, dma, bm, &bin, BooterKind::Unload, BM_BOOTER_UNLOAD)?;
+    bm.booter_unload = g;
+    bm.booter_unload_pa = pa;
+    Ok(())
+}
+
+/// A compact code for [`FwsecRunError`] in a bring-up note.
+fn fwsec_error_code(e: FwsecRunError) -> u32 {
+    match e {
+        FwsecRunError::GfwDidNotHalt(_) => 0x1_0000,
+        FwsecRunError::GfwNotCompleted { .. } => 0x2_0000,
+        FwsecRunError::Wpr2AlreadyUp { .. } => 0x3_0000,
+        FwsecRunError::Falcon(s) => 0x4_0000 | (s.0 & 0xffff),
+        FwsecRunError::Frts(_) => 0x5_0000,
+    }
+}
+
+fn booter_error_code(e: BooterError) -> u32 {
+    match e {
+        BooterError::Falcon(s) => 0x1_0000 | (s.0 & 0xffff),
+        BooterError::Failed { mailbox0, .. } => 0x2_0000 | (mailbox0 & 0xffff),
+        BooterError::Wpr2StillUp => 0x3_0000,
+    }
+}
+
+/// Stage A of the staged bring-up (`fwsec_stage=1`): FWSEC-FRTS, record the WPR2 state, then the
+/// reference teardown (GSP reset + Booter Unload) and record the WPR2 state again. The first open then
+/// fails with `-ECANCELED`: this is an experiment, not a boot. Each step posts a note, so a hang or
+/// crash still shows how far it got in the streamed `dmesg`.
+///
+/// # Safety
+/// `host` holds the GPU register lock and `bm` was prepared by [`prepare_fwsec`] and
+/// [`prepare_booters`]; WPR2 must be down on entry (checked by `run_fwsec_frts`).
+#[inline(never)]
+unsafe fn run_stage_a(
+    pci: *mut c_void,
+    host: &mut KernelSequencerHost<'_>,
+    bm: &BootMem,
+    frts_offset: u64,
+    chip_id0: u32,
+) -> Result<(), i32> {
+    nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_FWSEC, 0xffff_ffff); // about to run
+    let fw = run_fwsec_frts(
+        host,
+        &bm.fwsec,
+        bm.fwsec_pa,
+        frts_offset,
+        chip_id0,
+        DEFAULT_TIMEOUT_US,
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_STAGEA_FWSEC,
+        match fw {
+            Ok(()) => 0,
+            Err(e) => fwsec_error_code(e),
+        },
+    );
+    let hi = host.read32(PFB_PRI_MMU_WPR2_ADDR_HI).unwrap_or(0xdead_dead);
+    nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_WPR2_UP, hi);
+    // Always attempt the way back, whatever FWSEC did: a no-op when WPR2 is down.
+    nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_TEARDOWN, 0xffff_ffff);
+    let td = teardown(
+        host,
+        &bm.booter_unload,
+        bm.booter_unload_pa,
+        chip_id0,
+        DEFAULT_TIMEOUT_US,
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_STAGEA_TEARDOWN,
+        match td {
+            Ok(UnloadOutcome::Skipped) => 1,
+            Ok(UnloadOutcome::Done) => 0,
+            Err(e) => booter_error_code(e),
+        },
+    );
+    let hi = host.read32(PFB_PRI_MMU_WPR2_ADDR_HI).unwrap_or(0xdead_dead);
+    nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_WPR2_DOWN, hi);
+    let _ = wpr2_up(hi);
+    Err(-125) // ECANCELED: an experiment, not a boot
+}
+
+/// FWSEC and Booter preparation, plus the opt-in stage-A experiment. `Ok(())` means "carry on with the
+/// normal path"; `Err` ends the open (a requested stage ran or was refused).
+///
+/// # Safety
+/// `regs` holds the GPU register lock; the GSP is not running.
+#[inline(never)]
+unsafe fn fwsec_and_booters(
+    pci: *mut c_void,
+    regs: &mut LockedGpuRegisters,
+    dma: &mut LinuxDma,
+    bm: &mut BootMem,
+    boot_bin: Option<&[u8]>,
+    family: GspFirmwareChipFamily,
+    frts_offset: u64,
+    chip_id0: u32,
+) -> Result<(), i32> {
+    let mut host = KernelSequencerHost {
+        regs,
+        reg_save_area: [0; 8],
+    };
+    let fwsec = prepare_fwsec(&mut host, dma, bm, frts_offset);
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_FWSEC,
+        match fwsec {
+            Ok(n) => n,
+            Err(e) => 0x8000_0000 | (e as u32 & 0xffff),
+        },
+    );
+    let mut booters_ok = false;
+    if let Some(b) = boot_bin {
+        match prepare_booters(&mut host, dma, bm, b) {
+            Ok(()) => {
+                booters_ok = true;
+                nv_rs_bringup_note(pci, NOTE_GSP_BOOTERS, 1);
+            }
+            Err(e) => nv_rs_bringup_note(pci, NOTE_GSP_BOOTERS, 0x8000_0000 | (e as u32 & 0xffff)),
+        }
+    }
+    if nv_rs_fwsec_stage() == 1 {
+        if fwsec.is_ok() && booters_ok && family == GspFirmwareChipFamily::Ad10x {
+            return run_stage_a(pci, &mut host, bm, frts_offset, chip_id0);
+        }
+        // Stage A requested but not everything is prepared: refuse, touching nothing.
+        return Err(-22);
+    }
+    Ok(())
 }
 
 struct KernelSequencerHost<'a> {
@@ -1649,7 +1888,12 @@ pub const fn is_gsp_rm_arch(boot_id: &BootId) -> bool {
 /// 6. When `level >= 9` (runtime mode), installs a persistent live `GspRpcSession` so
 ///    RM ioctls forward over the GSP command queue until teardown sends `UNLOADING_GUEST_DRIVER`.
 #[inline(never)]
-pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), i32> {
+pub fn boot_gsp_rm(
+    lease: &GpuLease,
+    boot_id: BootId,
+    level: u32,
+    chip_id0: u32,
+) -> Result<(), i32> {
     let family = boot_id.arch_family().ok_or(-95)?;
     if !family.uses_gsp_rm() {
         return Err(-95);
@@ -1689,6 +1933,16 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
         }
     };
 
+    // The locally generated boot-ucode container. Missing is not fatal yet (the placeholder bootloader
+    // keeps earlier bring-up runs working); the note says which it was.
+    let boot_bin = match unsafe { LoadedGspFirmware::request_boot_bin(pci, fw_family) } {
+        Ok(b) => b,
+        Err(err) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GSP_BOOTBIN, 0x8000_0000 | (err as u32 & 0xffff)) };
+            None
+        }
+    };
+
     let mut ws = HeapWorkspace::allocate()?;
     let mut dma = unsafe { LinuxDma::from_owned_pci(pci, 32) }.map_err(|e| e.0)?;
     let wpr_dma = DmaBuffer::allocate(&mut dma, GSP_WPR_META_DMA_BYTES)?;
@@ -1722,38 +1976,37 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             return Err(e);
         }
     };
-    let addrs = match unsafe {
+    if let Err(e) = unsafe {
         prepare_boot_memory(
             &mut dma,
             ws.as_mut(),
             boot_mem.get(),
             loaded.bytes(),
             ucodes.as_ref().map(|u| u.bytes()),
+            boot_bin.as_ref().map(|b| b.bytes()),
             boot_id,
             fw_family,
         )
     } {
-        Ok(a) => a,
-        Err(e) => {
-            unsafe { nv_rs_bringup_note(pci, NOTE_GSP_BOOTMEM, 0x8000_0000 | (e as u32 & 0xffff)) };
-            boot_mem.get().release_all(&mut dma);
-            msgq_dma.release(&mut dma);
-            cmdq_dma.release(&mut dma);
-            wpr_dma.release(&mut dma);
-            let _ = dma.close_in_place();
-            return Err(e);
-        }
-    };
+        unsafe { nv_rs_bringup_note(pci, NOTE_GSP_BOOTMEM, 0x8000_0000 | (e as u32 & 0xffff)) };
+        boot_mem.get().release_all(&mut dma);
+        msgq_dma.release(&mut dma);
+        cmdq_dma.release(&mut dma);
+        wpr_dma.release(&mut dma);
+        let _ = dma.close_in_place();
+        return Err(e);
+    }
+    unsafe { nv_rs_bringup_note(pci, NOTE_GSP_BOOTBIN, boot_mem.get().addrs.bootloader_size) };
     unsafe {
         nv_rs_bringup_note(
             pci,
             NOTE_GSP_BOOTMEM,
-            (addrs.radix3_chunks << 16) | addrs.radix3_pt_pages,
+            (boot_mem.get().addrs.radix3_chunks << 16) | boot_mem.get().addrs.radix3_pt_pages,
         );
         nv_rs_bringup_note(
             pci,
             NOTE_GSP_BINDATA,
-            (addrs.bindata_chunks << 16) | addrs.bindata_pt_pages,
+            (boot_mem.get().addrs.bindata_chunks << 16) | boot_mem.get().addrs.bindata_pt_pages,
         );
     };
 
@@ -1794,15 +2047,15 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             boot_id,
             fb_size,
             wpr_meta_dma: wpr_dma.mapping.address,
-            libos_args_dma: addrs.libos_args,
-            radix3_elf_dma: addrs.radix3_root,
-            bootloader_dma: addrs.bootloader,
-            bootloader_size: BOOTLOADER_PLACEHOLDER_BYTES,
-            bootloader_code_offset: 0,
-            bootloader_data_offset: 0,
-            bootloader_manifest_offset: 0,
-            signature_dma: addrs.signature,
-            crash_report_dma: addrs.crash_report,
+            libos_args_dma: boot_mem.get().addrs.libos_args,
+            radix3_elf_dma: boot_mem.get().addrs.radix3_root,
+            bootloader_dma: boot_mem.get().addrs.bootloader,
+            bootloader_size: boot_mem.get().addrs.bootloader_size as u64,
+            bootloader_code_offset: boot_mem.get().addrs.bootloader_code_offset,
+            bootloader_data_offset: boot_mem.get().addrs.bootloader_data_offset,
+            bootloader_manifest_offset: boot_mem.get().addrs.bootloader_manifest_offset,
+            signature_dma: boot_mem.get().addrs.signature,
+            crash_report_dma: boot_mem.get().addrs.crash_report,
             crash_report_size: CRASH_REPORT_BYTES as u32,
             ring_pages: GSP_RING_PAGES,
             max_poll_iters: GSP_BOOT_POLL_ITERS,
@@ -1822,25 +2075,19 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
         dma.flush_backing(&wpr_dma.backing).map_err(|e| e.0)?;
         unsafe { nv_rs_bringup_note(pci, NOTE_GSP_STAGE, 2) };
 
-        // FWSEC preparation: informational, never fatal, never executed.
-        {
-            let mut fw_host = KernelSequencerHost {
-                regs: &mut guard,
-                reg_save_area: [0; 8],
-            };
-            let note = match unsafe {
-                prepare_fwsec(
-                    &mut fw_host,
-                    &mut dma,
-                    boot_mem.get(),
-                    state.wpr_meta.frts_offset,
-                )
-            } {
-                Ok(p) => p.op_count,
-                Err(e) => 0x8000_0000 | (e as u32 & 0xffff),
-            };
-            unsafe { nv_rs_bringup_note(pci, NOTE_GSP_FWSEC, note) };
-        }
+        // FWSEC and Booter preparation (informational) and the opt-in stage-A experiment.
+        unsafe {
+            fwsec_and_booters(
+                pci,
+                &mut guard,
+                &mut dma,
+                boot_mem.get(),
+                boot_bin.as_ref().map(|b| b.bytes()),
+                fw_family,
+                state.wpr_meta.frts_offset,
+                chip_id0,
+            )
+        }?;
 
         let mut host = KernelSequencerHost {
             regs: &mut guard,
