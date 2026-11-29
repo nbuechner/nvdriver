@@ -745,6 +745,39 @@ mod tests {
         assert!(layout.build(&data, &mut out, |_| None).is_err());
     }
 
+    /// Live data from the AD106 (16 GiB): `NV_USABLE_FB_SIZE_IN_MB = 0x3ffc` and, with the stock
+    /// driver's WPR2 read back as `WPR2_ADDR_HI = 0x03ffae00`. The layout must put FRTS right below
+    /// the end of WPR2 that the stock driver programmed (the register holds the last 128 KiB block).
+    #[test]
+    fn tu102_layout_for_the_live_ad106_matches_the_stock_wpr2() {
+        let inp = Tu102WprInputs {
+            fb_size: 0x3ffc_u64 << 20,
+            vga_workspace_offset: None,
+            fb_cap_offset: None,
+            top_reserved_size: 0,
+            frts_size: 0x10_0000,
+            sysmem_addr_of_radix3_elf: 0x1000,
+            size_of_radix3_elf: 0x116_e898,
+            sysmem_addr_of_bootloader: 0x2000,
+            size_of_bootloader: 0x9000,
+            bootloader_code_offset: 0,
+            bootloader_data_offset: 0,
+            bootloader_manifest_offset: 0,
+            sysmem_addr_of_signature: 0x3000,
+            size_of_signature: 0x1000,
+            non_wpr_heap_size: 0x10_0000,
+            gsp_fw_heap_size: 0x800_0000,
+            sysmem_addr_of_crash_report: 0x4000,
+            size_of_crash_report: 0x1000,
+            vgpu_host: false,
+            boost_clocks: false,
+        };
+        let m = init_wpr_meta_tu102(&inp).unwrap();
+        assert_eq!(m.gsp_fw_wpr_end, 0x3_ffb0_0000);
+        assert_eq!(m.frts_offset, 0x3_ffa0_0000);
+        assert_eq!(((m.gsp_fw_wpr_end - 0x2_0000) >> 12) << 4, 0x03ff_ae00);
+    }
+
     #[test]
     fn tu102_wpr_layout_matches_nv041392rm_alignments() {
         let fb = 16u64 * 1024 * 1024 * 1024; // 16 GiB

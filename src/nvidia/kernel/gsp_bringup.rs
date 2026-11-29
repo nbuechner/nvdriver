@@ -77,7 +77,10 @@ const GSP_WPR_META_DMA_BYTES: u64 = 0x1000;
 const GSP_DEFAULT_FB_SIZE: u64 = 16u64 << 30;
 const GSP_BOOT_POLL_ITERS: u32 = 100_000;
 const GSP_RPC_POLL_ITERS: u32 = 100_000;
-const REG_PFB_CSTATUS: u32 = 0x0010_0ce0;
+/// `NV_USABLE_FB_SIZE_IN_MB` (`NV_PGC6_AON_SECURE_SCRATCH_GROUP_42`): the usable FB size in MiB that
+/// VBIOS devinit publishes on GA102 and later (`kmemsysReadUsableFbSize_GA102`). The old PFB_CSTATUS
+/// (0x100ce0) is not the FB size here: it read 0x209 on the AD106 and put WPR2 at ~520 MiB of a 16 GiB card.
+const REG_USABLE_FB_SIZE_MB: u32 = 0x0011_83a4;
 const MAX_GSP_SESSIONS: usize = 8;
 
 const NOTE_GSP_STAGE: u32 = 0x4753_0001;
@@ -98,6 +101,8 @@ const NOTE_GSP_STAGEA_WPR2_UP: u32 = 0x4753_000b;
 const NOTE_GSP_STAGEA_TEARDOWN: u32 = 0x4753_000c;
 const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
 /// Where FWSEC got to: `(phase << 24) | ops_done` (phases in `FwsecTrace`).
+/// Usable FB size in MiB as read from `NV_USABLE_FB_SIZE_IN_MB`.
+const NOTE_GSP_FBSIZE: u32 = 0x4753_0040;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
@@ -2244,12 +2249,13 @@ pub fn boot_gsp_rm(
                 },
             }
         }
-        let fb_mb = guard.read(REG_PFB_CSTATUS).unwrap_or(0) & 0x00ff_ffff;
+        let fb_mb = guard.read(REG_USABLE_FB_SIZE_MB).unwrap_or(0);
         let fb_size = if fb_mb >= 64 {
             u64::from(fb_mb) << 20
         } else {
             GSP_DEFAULT_FB_SIZE
         };
+        unsafe { nv_rs_bringup_note(pci, NOTE_GSP_FBSIZE, fb_mb) };
         let cfg = GspBootConfig {
             boot_id,
             fb_size,

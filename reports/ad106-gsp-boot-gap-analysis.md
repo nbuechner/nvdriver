@@ -302,3 +302,19 @@ WPR2. gpu_unlock was rolled back to 2.0.0 before this run (takes effect at next 
   heap layout), the sysmem address passed in mailbox0/1, and the signature/fuse selection for Booter Load.
   Next step is an offline audit of every `GspFwWprMeta` field against `kgspPopulateWprMeta_TU102` for this
   card's actual FB size and FRTS offset, before another hardware run.
+
+## Root cause of the Booter Load failure (found offline): wrong FB size register
+
+`gsp_bringup.rs` read the FB size from PFB_CSTATUS (0x100ce0), which holds `0x209` on this card, and treated it
+as MiB: `fb_size` = 521 MiB on a 16 GiB card. Every WPR2 address (FRTS offset, WPR start, heap, ELF) was therefore
+computed near 520 MiB. That also explains why FWSEC-FRTS "worked" with WPR2_HI = `0x00207e00` (about 520 MiB): it
+faithfully created WPR2 where it was told, and Booter Load then rejected a layout that does not fit the real FB
+(error `0x73`).
+
+The reference reads `NV_USABLE_FB_SIZE_IN_MB` (`NV_PGC6_AON_SECURE_SCRATCH_GROUP_42`, 0x1183a4) on GA102+
+(`kmemsysReadUsableFbSize_GA102`); it reads `0x3ffc` (16380 MiB) here. With it the layout gives
+`gspFwWprEnd = 0x3_ffb0_0000`, `frtsOffset = 0x3_ffa0_0000`, and the stock driver's own WPR2 on this card
+(`WPR2_ADDR_HI = 0x03ffae00`, the last 128 KiB block below that end) agrees; a new unit test pins this.
+VGA workspace (`0x625f04 = 1`, not valid) and the MMU lock (`HI < LO`, not valid) on this card match the
+defaults already used (`top = fbSize - 1 MiB`), so no other input changes. The fix reads 0x1183a4 and posts it as
+note `47530040`. Not yet run on hardware.
