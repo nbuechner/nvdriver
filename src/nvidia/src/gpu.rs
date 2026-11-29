@@ -71,6 +71,7 @@ pub mod gsp_boot;
 pub mod gsp_image;
 pub mod gsp_init_args;
 pub mod gsp_msgq;
+pub mod gsp_nvkv;
 pub mod gsp_rpc;
 pub mod gsp_sequencer;
 pub mod gsp_transport;

@@ -391,3 +391,24 @@ Reading `libraries/msgq/msgq.c` and `message_queue_cpu.c` (620.73.04) against `g
   unit tests for wrap-around, full queue, resume quirk, link-retry and bad lengths. Not wired into the kernel yet.
 - Remaining before a real boot: use these in place of `send_rpc`/`recv_rpc`, real `SET_SYSTEM_INFO` / `SET_REGISTRY`
   payloads, execution of `GSP_RUN_CPU_SEQUENCER`, `GSP_INIT_DONE`, then `UNLOADING_GUEST_DRIVER` + Booter Unload.
+
+## 620.73.04 does not use SET_SYSTEM_INFO / SET_REGISTRY: the init handshake is GMCAPI + NVKV
+
+Reading `kgspSendInitRpcs_IMPL`, `_kgspPrepareSystemInfo` and `_kgspEncodeSystemInfo` (kernel_gsp.c) in 620.73.04:
+
+- After the RISC-V start check and `GspStatusQueueInit`, the host sends **one** GMCAPI command,
+  `GMCAPI_CMD_GSP_INIT`, whose payload is the system information encoded as **NVKV** (a stream of 64-bit words:
+  `count/imm[63:32] | opcode[31:28] | index[27:16] | key[15:0]`, SEQ32/SEQ64/ARRAY8/32/64/STRING8 data following),
+  and gets the GSP static info back as another NVKV stream (`_kgspDecodeGspStaticInfo`, up to 48 KiB). There are no
+  separate `SET_SYSTEM_INFO` / `SET_REGISTRY` RPCs and the `GspSystemInfo` struct is gone. The GSP "keeps polling
+  until these messages are sent", which fits the silence we see before it gets them.
+- GMCAPI framing (`gmcapi_base.h`): `GMCAPI_HEADER { u32 command; u32 size; u64 sequence; u32 max_response_size /
+  status; u32 reserved[5]; data }`, carried as NVDM type 0x26 (`NVDM_TYPE_GMCAPI`) in the MCTP element; commands are
+  numbered in `gmcapi_table.h`, system-info keys are `NVGMC_SI_*` in `gmcapi_system_info.h` (117 keys).
+- So the existing init flow in `gsp_transport.rs` / `gsp_rpc.rs` (SET_SYSTEM_INFO, SET_REGISTRY, GSP_INIT_DONE,
+  GET_GSP_STATIC_INFO, GSP_INIT_POST_OBJGPU) models an older firmware and cannot work against this one.
+- Added: `gsp_nvkv.rs`, the NVKV encoder (instruction words pinned to `tools/oracle_gsp_nvkv.py`, which is written
+  from the macros in nvkv.h; measuring pass and overflow behaviour as the C encoder).
+- Still to do: the `NVGMC_SI_*` key IDs and the ~40 system-info emissions, GMCAPI header + command table ids over the
+  new `TxQueue`/`RxQueue`, NVKV decode of the static info, then the rest of RM init (also not the old RPC set) and the
+  unload path. This is a multi-session port, not a quick patch.
