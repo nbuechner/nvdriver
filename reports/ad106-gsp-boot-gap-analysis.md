@@ -569,3 +569,14 @@ Stock sequence, compared with ours:
   2. the 16 KiB **OOM report buffer**, listed as an `OOMRPT` LibOS init argument after `RMARGS`
      (`_kgspAllocOomReportMemDesc`; allocation failure is non-fatal in the reference, success is the norm).
   Both are now allocated (zeroed) and passed. Oracle: ARGS_RMSTATE and LIBOS3 (10 entries) match the C structs.
+
+## Stage C run 6 (RM state monitor + OOM buffers): still silent; and the workstation lag was my mmiotrace
+
+- Run 6: flush buffer page programmed (`47530043 = 0x00cfcc40`), status queue still not linked, logs empty, mailboxes 0.
+  Clean FLR recovery.
+- **Lag since the trace run:** mmiotrace keeps every CPU except CPU 0 offline for as long as it is the current tracer. The
+  restore step of `tools/trace_stock_boot.sh` wrote `nop` to `current_tracer` while the `trace_pipe` reader was still being
+  stopped and the write failed silently, so the machine stayed on one CPU (`online = 0`, tracer `mmiotrace`) through runs
+  c5 and c6 (the stock driver reload after the FLR took ~50 s instead of ~5 s). Turned off by hand
+  (`echo nop > current_tracer`; 24 CPUs back). The script now waits for the reader, retries, verifies the tracer and
+  prints the online CPUs, and warns loudly if mmiotrace is still on.

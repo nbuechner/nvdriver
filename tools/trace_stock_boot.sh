@@ -19,9 +19,17 @@ restore() {
         say "STOPPED: nvidia-smi timed out under mmiotrace; NOT touching modules, tracer or gdm. Use a TTY/SSH; see AGENTS.md emergency path."
         return
     fi
-    [ -n "${CATPID:-}" ] && kill "$CATPID" 2>/dev/null
-    echo nop > $T/current_tracer 2>/dev/null
-    say "RESTORE: tracer off, loading the rest of the stock stack"
+    [ -n "${CATPID:-}" ] && { kill "$CATPID" 2>/dev/null; wait "$CATPID" 2>/dev/null; }
+    # mmiotrace takes every CPU but the boot CPU offline while it is the current tracer, so make sure it is really off
+    # (a failed write here once left the machine on one CPU): retry and verify.
+    for i in 1 2 3 4 5; do
+        echo nop > $T/current_tracer 2>>"$LOG"
+        [ "$(cat $T/current_tracer)" = nop ] && break
+        sleep 1
+    done
+    say "RESTORE: tracer $(cat $T/current_tracer), CPUs online: $(cat /sys/devices/system/cpu/online)"
+    if [ "$(cat $T/current_tracer)" != nop ]; then say "WARNING: mmiotrace is still on; run: echo nop | sudo tee $T/current_tracer"; fi
+    say "loading the rest of the stock stack"
     for m in nvidia nvidia_modeset nvidia_uvm nvidia_drm; do timeout 60 modprobe "$m" 2>&1 | tee -a "$LOG"; done
     say "RESTORE: starting gdm"
     systemctl start gdm 2>&1 | tee -a "$LOG"
