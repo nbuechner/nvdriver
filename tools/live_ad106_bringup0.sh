@@ -8,6 +8,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PCI=0000:0b:00.0
 BRINGUP=${BRINGUP:-0}
 FIRST_OPEN=${FIRST_OPEN:-0}
+UNLOCK_CHECK=${UNLOCK_CHECK:-0}   # 1: insmod with unlock_ada_tensor=1 (logs whether gpu_unlock persisted)
+EXTRA=""
+[ "$UNLOCK_CHECK" = 1 ] && EXTRA="unlock_ada_tensor=1"
 HUNG=0
 LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }
@@ -53,8 +56,8 @@ dmesg -C
 KLOG="${LOG%.log}.dmesg"
 dmesg -w > "$KLOG" 2>&1 &
 KPID=$!
-say "insmod nvidia_rs pci_target=$PCI bringup=$BRINGUP (live dmesg: $KLOG)"
-timeout 180 insmod "$ROOT/kernel-open/nvidia_rs.ko" pci_target=$PCI bringup=$BRINGUP 2>&1 | tee -a "$LOG"
+say "insmod nvidia_rs pci_target=$PCI bringup=$BRINGUP $EXTRA (live dmesg: $KLOG)"
+timeout 180 insmod "$ROOT/kernel-open/nvidia_rs.ko" pci_target=$PCI bringup=$BRINGUP $EXTRA 2>&1 | tee -a "$LOG"
 say "insmod rc=${PIPESTATUS[0]}"
 sleep 5
 if [ "$FIRST_OPEN" = 1 ]; then

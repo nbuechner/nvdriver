@@ -37,6 +37,8 @@ int main(void){
   m->queueElementSizeMax=4096*16; m->queueHeaderAlign=4; m->queueElementAlign=12;
   a.flags|=GSP_ARGUMENTS_FLAG_STACK_IN_DMEM; a.gpuInstance=0;
   hex("ARGS",&a,sizeof a);
+  a.bindataArgs.radix3=0x180000000ULL; a.bindataArgs.size=56128512;
+  hex("ARGS_BINDATA",&a,sizeof a);
   LibosMemoryRegionInitArgument l[9]; memset(l,0,sizeof l);
   const char*names[]={"LOGINIT","LOGINTR","LOGRM","LOGMNOC","LOGDBG","LOGROOT","LOGRMON"};
   NvU64 sizes[]={0x10000,0x10000,0x10000,0x10000,0x10000,0x1000,0x1000};
@@ -64,13 +66,13 @@ def main():
         k, _, v = line.partition(" ")
         c[k] = v
     text = open(RS).read()
-    golden = {k: re.search(r'const GOLDEN_%s_HEX: &str =\s*"([0-9a-f]+)";' % k, text) for k in ("ARGS", "LIBOS3")}
+    golden = {k: re.search(r'const GOLDEN_%s_HEX: &str =\s*"([0-9a-f]+)";' % k, text) for k in ("ARGS", "ARGS_BINDATA", "LIBOS3")}
     diffs = []
-    for k in ("ARGS", "LIBOS3"):
+    for k in ("ARGS", "ARGS_BINDATA", "LIBOS3"):
         g = golden[k].group(1) if golden[k] else None
         if g != c[k]:
             diffs.append({"case": k, "rust_golden": g, "c": c[k]})
-    print(json.dumps({"name": "gsp_init_args_c_parity", "passed": not diffs, "checked": 2, "diffs": diffs}, indent=2))
+    print(json.dumps({"name": "gsp_init_args_c_parity", "passed": not diffs, "checked": 3, "diffs": diffs}, indent=2))
     sys.exit(1 if diffs else 0)
 
 main()

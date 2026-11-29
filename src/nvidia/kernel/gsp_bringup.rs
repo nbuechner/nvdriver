@@ -74,6 +74,8 @@ const NOTE_GSP_SEQ_CMDS: u32 = 0x4753_0004;
 const NOTE_GSP_UNLOAD: u32 = 0x4753_0005;
 /// Boot memory prepared: `(radix3 data chunks << 16) | radix3 page-table bytes / 4096`.
 const NOTE_GSP_BOOTMEM: u32 = 0x4753_0006;
+/// `ucodes_*.bin` bindata radix3: `(chunks << 16) | pt_pages`, or `0x8000_0000 | errno`.
+const NOTE_GSP_BINDATA: u32 = 0x4753_0007;
 
 static mut GSP_ABI: GspAbiVersion = DEFAULT_GSP_ABI;
 
@@ -178,6 +180,21 @@ struct LoadedGspFirmware {
 impl LoadedGspFirmware {
     unsafe fn request(pci: *mut c_void, family: GspFirmwareChipFamily) -> Result<Self, i32> {
         let name = gsp_image::firmware_filename_cstr_for_abi(family, gsp_abi()).ok_or(-95)?;
+        Self::request_named(pci, name)
+    }
+
+    /// `ucodes_*.bin`: only the 620 ABI has one (`Ok(None)` otherwise).
+    unsafe fn request_ucodes(
+        pci: *mut c_void,
+        family: GspFirmwareChipFamily,
+    ) -> Result<Option<Self>, i32> {
+        match gsp_image::ucodes_filename_cstr_for_abi(family, gsp_abi()) {
+            Some(name) => Self::request_named(pci, name).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    unsafe fn request_named(pci: *mut c_void, name: &'static [u8]) -> Result<Self, i32> {
         let mut data = ptr::null();
         let mut size = 0usize;
         let mut handle = ptr::null_mut();
@@ -282,9 +299,11 @@ const BM_CRASH: usize = 5;
 const BM_BOOTLOADER: usize = 6;
 const BM_LOGS: usize = 7;
 const BM_MAX_LOGS: usize = 7;
-const BM_CHUNKS: usize = BM_LOGS + BM_MAX_LOGS;
+const BM_BINDATA_PT: usize = BM_LOGS + BM_MAX_LOGS;
+const BM_CHUNKS: usize = BM_BINDATA_PT + 1;
 /// The image is split into 2 MiB coherent allocations (page-table entries map each 4 KiB page),
-/// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB.
+/// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB in total for
+/// the GSP-RM image and the `ucodes_*.bin` image (9 + 27 chunks for 620.73.04 Ada).
 const BM_MAX_CHUNKS: usize = 48;
 const BM_COUNT: usize = BM_CHUNKS + BM_MAX_CHUNKS;
 const RADIX_PAGES_PER_CHUNK: u64 = 512;
@@ -410,6 +429,8 @@ struct BootAddrs {
     bootloader: u64,
     radix3_chunks: u32,
     radix3_pt_pages: u32,
+    bindata_chunks: u32,
+    bindata_pt_pages: u32,
 }
 
 /// Locates the GSP-RM image and the chip's signature inside the firmware container and returns
@@ -442,18 +463,20 @@ unsafe fn build_radix3_memory(
     dma: &mut LinuxDma,
     bm: &mut BootMem,
     image: &[u8],
+    pt_idx: usize,
+    first_chunk: usize,
 ) -> Result<(u64, u32, u32), i32> {
     let layout = GspRadix3Layout::compute(image.len() as u64).ok_or(-22)?;
     let n_chunks = layout.num_pages.div_ceil(RADIX_PAGES_PER_CHUNK);
-    if n_chunks > BM_MAX_CHUNKS as u64 {
+    if first_chunk as u64 + n_chunks > BM_MAX_CHUNKS as u64 {
         return Err(-27);
     }
     let pt_pages = layout.pt_bytes / 0x1000;
-    let root = bm.alloc_at(dma, BM_RADIX_PT, layout.pt_bytes)?;
+    let root = bm.alloc_at(dma, pt_idx, layout.pt_bytes)?;
     let mut c = 0u64;
     while c < n_chunks {
         let pages = (layout.num_pages - c * RADIX_PAGES_PER_CHUNK).min(RADIX_PAGES_PER_CHUNK);
-        let idx = BM_CHUNKS + c as usize;
+        let idx = BM_CHUNKS + first_chunk + c as usize;
         bm.alloc_at(dma, idx, pages * 0x1000)?;
         let start = (c * RADIX_CHUNK_BYTES) as usize;
         let end = (start + (pages * 0x1000) as usize).min(image.len());
@@ -476,12 +499,15 @@ unsafe fn build_radix3_memory(
                 if chunk >= n_chunks as usize {
                     return None;
                 }
-                Some(bufs[BM_CHUNKS + chunk].mapping.address + (d % RADIX_PAGES_PER_CHUNK) * 0x1000)
+                Some(
+                    bufs[BM_CHUNKS + first_chunk + chunk].mapping.address
+                        + (d % RADIX_PAGES_PER_CHUNK) * 0x1000,
+                )
             }
         })
         .map_err(|e| e.0 as i32)?;
     }
-    bm.write(dma, BM_RADIX_PT, 0, tables.as_mut_slice())?;
+    bm.write(dma, pt_idx, 0, tables.as_mut_slice())?;
     Ok((root, n_chunks as u32, pt_pages as u32))
 }
 
@@ -496,6 +522,7 @@ unsafe fn build_queue_args_and_logs(
     ws: &mut GspWorkspace,
     bm: &mut BootMem,
     family: GspFirmwareChipFamily,
+    bindata: (u64, u64),
 ) -> Result<u64, i32> {
     let layout = SharedQueueLayout::default_silicon(false);
     let pt_len = layout.page_table_bytes as usize;
@@ -509,7 +536,9 @@ unsafe fn build_queue_args_and_logs(
     bm.write(dma, BM_QUEUE, 0, &ws.tx_payload[..pt_len])?;
 
     let args_pa = bm.alloc_at(dma, BM_ARGS, 0x1000)?;
-    let args = GspArgumentsCached::normal_boot(layout.init_arguments(shared_pa), 0);
+    let mut args = GspArgumentsCached::normal_boot(layout.init_arguments(shared_pa), 0);
+    args.bindata_radix3 = bindata.0;
+    args.bindata_size = bindata.1;
     {
         let raw = <&mut [u8; GSP_ARGUMENTS_CACHED_BYTES]>::try_from(
             &mut ws.scratch[..GSP_ARGUMENTS_CACHED_BYTES],
@@ -571,18 +600,36 @@ unsafe fn prepare_boot_memory(
     ws: &mut GspWorkspace,
     bm: &mut BootMem,
     fw_bytes: &[u8],
+    ucodes: Option<&[u8]>,
     boot_id: BootId,
     family: GspFirmwareChipFamily,
 ) -> Result<BootAddrs, i32> {
     let (img_off, img_len, sig_off, sig_len) = locate_image_and_signature(fw_bytes, boot_id)?;
-    let (radix3_root, radix3_chunks, radix3_pt_pages) =
-        build_radix3_memory(dma, bm, &fw_bytes[img_off..img_off + img_len])?;
+    let (radix3_root, radix3_chunks, radix3_pt_pages) = build_radix3_memory(
+        dma,
+        bm,
+        &fw_bytes[img_off..img_off + img_len],
+        BM_RADIX_PT,
+        0,
+    )?;
+    // `ucodes_*.bin` (620 branch): a second radix3 over the whole file, reported to the GSP in
+    // `bindataArgs` (`kgspCreateRadix3(pUcodesBin)`); the kernel does not parse it.
+    let mut bindata = (0u64, 0u64);
+    let mut bindata_chunks = 0u32;
+    let mut bindata_pt_pages = 0u32;
+    if let Some(u) = ucodes {
+        let (root, chunks, pt_pages) =
+            build_radix3_memory(dma, bm, u, BM_BINDATA_PT, radix3_chunks as usize)?;
+        bindata = (root, u.len() as u64);
+        bindata_chunks = chunks;
+        bindata_pt_pages = pt_pages;
+    }
 
     let signature = bm.alloc_at(dma, BM_SIGNATURE, (sig_len as u64).div_ceil(0x1000) * 0x1000)?;
     bm.write(dma, BM_SIGNATURE, 0, &fw_bytes[sig_off..sig_off + sig_len])?;
     let crash_report = bm.alloc_at(dma, BM_CRASH, CRASH_REPORT_BYTES)?;
     let bootloader = bm.alloc_at(dma, BM_BOOTLOADER, BOOTLOADER_PLACEHOLDER_BYTES)?;
-    let libos_args = build_queue_args_and_logs(dma, ws, bm, family)?;
+    let libos_args = build_queue_args_and_logs(dma, ws, bm, family, bindata)?;
     bm.flush_all(dma);
     Ok(BootAddrs {
         radix3_root,
@@ -592,6 +639,8 @@ unsafe fn prepare_boot_memory(
         bootloader,
         radix3_chunks,
         radix3_pt_pages,
+        bindata_chunks,
+        bindata_pt_pages,
     })
 }
 
@@ -1535,6 +1584,15 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             return Err(err);
         }
     };
+    // 620 branch: `ucodes_*.bin` is mapped for the GSP (`bindataArgs`); a missing file is fatal,
+    // as in `osinit.c` (`bFirmwareLoadSuccessful &= ucodes != NULL`).
+    let ucodes = match unsafe { LoadedGspFirmware::request_ucodes(pci, fw_family) } {
+        Ok(u) => u,
+        Err(err) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GSP_BINDATA, 0x8000_0000 | (err as u32 & 0xffff)) };
+            return Err(err);
+        }
+    };
 
     let mut ws = HeapWorkspace::allocate()?;
     let mut dma = unsafe { LinuxDma::from_owned_pci(pci, 32) }.map_err(|e| e.0)?;
@@ -1575,6 +1633,7 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             ws.as_mut(),
             boot_mem.get(),
             loaded.bytes(),
+            ucodes.as_ref().map(|u| u.bytes()),
             boot_id,
             fw_family,
         )
@@ -1595,7 +1654,12 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             pci,
             NOTE_GSP_BOOTMEM,
             (addrs.radix3_chunks << 16) | addrs.radix3_pt_pages,
-        )
+        );
+        nv_rs_bringup_note(
+            pci,
+            NOTE_GSP_BINDATA,
+            (addrs.bindata_chunks << 16) | addrs.bindata_pt_pages,
+        );
     };
 
     let outcome_res = (|| {

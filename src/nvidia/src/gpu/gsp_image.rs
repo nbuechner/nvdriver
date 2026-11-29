@@ -109,6 +109,25 @@ pub const fn firmware_filename_cstr_for_abi(
     }
 }
 
+/// NUL-terminated `request_firmware` path of the `ucodes_*.bin` companion image. Only the 620
+/// branch ships it: the kernel never parses it, it is mapped with a radix3 table and handed to the
+/// GSP through `GSP_ARGUMENTS_CACHED.bindataArgs` (`kgspCreateRadix3(pUcodesBin)`).
+pub const fn ucodes_filename_cstr_for_abi(
+    family: GspFirmwareChipFamily,
+    abi: GspAbiVersion,
+) -> Option<&'static [u8]> {
+    match (family, abi) {
+        (_, GspAbiVersion::R580) | (GspFirmwareChipFamily::Null, _) => None,
+        (
+            GspFirmwareChipFamily::Tu10x
+            | GspFirmwareChipFamily::Tu11x
+            | GspFirmwareChipFamily::Ga100,
+            GspAbiVersion::R620,
+        ) => Some(b"nvidia/620.73.04/ucodes_tu10x.bin\0"),
+        (_, GspAbiVersion::R620) => Some(b"nvidia/620.73.04/ucodes_ga10x.bin\0"),
+    }
+}
+
 /// Returns the Linux `request_firmware` relative path for `family` (580.178.04 compat).
 pub const fn firmware_filename(family: GspFirmwareChipFamily) -> Option<&'static str> {
     firmware_filename_for_abi(family, GspAbiVersion::R580)
@@ -409,6 +428,18 @@ mod tests {
         assert_eq!(
             firmware_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R620),
             Some(&b"nvidia/620.73.04/gsp_ga10x.bin\0"[..])
+        );
+        assert_eq!(
+            ucodes_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R620),
+            Some(&b"nvidia/620.73.04/ucodes_ga10x.bin\0"[..])
+        );
+        assert_eq!(
+            ucodes_filename_cstr_for_abi(GspFirmwareChipFamily::Tu10x, GspAbiVersion::R620),
+            Some(&b"nvidia/620.73.04/ucodes_tu10x.bin\0"[..])
+        );
+        assert!(
+            ucodes_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R580)
+                .is_none()
         );
     }
 

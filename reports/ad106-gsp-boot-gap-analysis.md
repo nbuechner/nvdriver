@@ -80,3 +80,10 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   then an FLR, leaving WPR2 down, so `nvidia_rs` starts from the same clean state the reference
   driver expects. It is not needed to boot `nvidia_rs`. After suspend it re-unlocks only when the bound
   driver is named `nvidia`.
+- **bindataArgs wired (offline-verified, not yet run live):** `boot_gsp_rm` also loads
+  `nvidia/620.73.04/ucodes_ga10x.bin` (53.5 MiB), maps it with a second radix3 (27 chunks, shared
+  48-chunk budget) and reports it in `GSP_ARGUMENTS_CACHED.bindataArgs`; a missing file is fatal, as in
+  `osinit.c`. New note `47530007` = `(chunks << 16) | pt_pages` (expect `0x001b001d`: 27 chunks, 29 table pages).
+  The 620.73.04 total is ~75 MB of 32-bit-mask coherent DMA, which a live run still has to confirm.
+- `tools/live_ad106_bringup0.sh` accepts `UNLOCK_CHECK=1` (insmod with `unlock_ada_tensor=1`), so the
+  next live run also logs whether the `gpu_unlock` unlock survived.
