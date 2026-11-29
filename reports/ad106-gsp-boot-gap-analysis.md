@@ -349,3 +349,16 @@ note `47530040`. Not yet run on hardware.
   the falcon CPUCTL (notes 35, 38, 39, 3a).
 - Open: is the RISC-V running, halted or faulted? Candidates if it is not running: bootloader/manifest offsets in
   the WPR meta, the libos args, GSP FBIF/DMA setup for sysmem, or GSP-RM waiting for the host.
+
+## Stage B, run 5: the GSP RISC-V is running, no faults
+
+- GSP RISC-V CPUCTL (falcon2 +0x388) = `0x00000080`: ACTIVE_STAT set, not halted. PRIV_ERR_STAT = 0 and
+  TRACE_WTIDX = 0. The falcon-block CPUCTL reads `0xbadf5720` (that block is not host-accessible once the core is
+  in RISC-V mode; expected).
+- Still no LOGINIT output or queue-header activity after 3 s. So: the core runs without faulting but GSP-RM has
+  not produced anything visible. Most likely it is idle or waiting for the host's first RPCs (the reference sends
+  `SET_SYSTEM_INFO` / `SET_REGISTRY` through the real msgq right after the start check, then waits for
+  `GSP_INIT_DONE`). Less likely: GSP-side sysmem access blocked (IOMMU), which the unchanged zero log buffer
+  could also mean; FWSEC/Booter did DMA through the same path fine.
+- Consequence for the next stage: the real `msgq` protocol and the real RPC payloads are now the blocker, and the
+  clean unload (`UNLOADING_GUEST_DRIVER` RPC then Booter Unload, which returned 0x88 without it) needs them too.
