@@ -103,6 +103,13 @@ const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
 /// Where FWSEC got to: `(phase << 24) | ops_done` (phases in `FwsecTrace`).
 /// Usable FB size in MiB as read from `NV_USABLE_FB_SIZE_IN_MB`.
 const NOTE_GSP_FBSIZE: u32 = 0x4753_0040;
+/// Stage B observation of the running GSP-RM (read-only DMA reads): 50 = non-zero dwords in the
+/// first 256 bytes of LOGINIT, 51..58 = LOGINIT dwords 0..7 at the end, 60..67 = the first 8 dwords
+/// of the command queue, 68..6f = the first 8 dwords of the status queue (the `msgq` TX headers).
+const NOTE_GSP_OBS_LOG_NZ: u32 = 0x4753_0050;
+const NOTE_GSP_OBS_LOG: u32 = 0x4753_0051;
+const NOTE_GSP_OBS_CMDQ: u32 = 0x4753_0060;
+const NOTE_GSP_OBS_STATQ: u32 = 0x4753_0068;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
@@ -1015,6 +1022,83 @@ fn bootstrap_error_code(e: BootstrapError) -> u32 {
     }
 }
 
+/// Counts the non-zero dwords of a 256-byte window and stores the first eight in `first`.
+#[inline(never)]
+fn nz_dwords(buf: &[u8; 256], first: &mut [u32; 8]) -> u32 {
+    let mut nz = 0;
+    let mut i = 0;
+    while i < 64 {
+        let v = rd_u32_le(buf, i * 4);
+        if v != 0 {
+            nz += 1;
+        }
+        if i < 8 {
+            first[i] = v;
+        }
+        i += 1;
+    }
+    nz
+}
+
+/// Waits up to ~3 s for GSP-RM to write into its LOGINIT buffer (the first sign of life), then posts
+/// what the GSP left in LOGINIT and in the two queue headers. Only reads DMA memory.
+///
+/// # Safety
+/// The GSP may be writing the buffers; the reads are racy but harmless.
+#[inline(never)]
+unsafe fn observe_gsp(pci: *mut c_void, dma: &mut LinuxDma, bm: &BootMem) {
+    const CMDQ_OFF: u64 = SharedQueueLayout::default_silicon(false).command_queue_offset();
+    const STATQ_OFF: u64 = SharedQueueLayout::default_silicon(false).status_queue_offset();
+    let mut raw = core::mem::MaybeUninit::<[u8; 256]>::uninit();
+    // SAFETY: `zero` initialises every byte before `assume_init_mut`.
+    let buf: &mut [u8; 256] = {
+        nomem::zero(core::slice::from_raw_parts_mut(raw.as_mut_ptr().cast::<u8>(), 256));
+        raw.assume_init_mut()
+    };
+    let mut first = [0u32; 8];
+    let mut tries = 0;
+    let mut nz = 0;
+    while tries < 30 {
+        nv_rs_os_busy_us(100_000);
+        tries += 1;
+        if dma
+            .read_backing(&bm.bufs[BM_LOGS].backing, 0, buf)
+            .is_err()
+        {
+            return;
+        }
+        let n = nz_dwords(buf, &mut first);
+        nz = n;
+        // Dword 2/3 hold the buffer's own address from the start; anything beyond is GSP output.
+        if n > 2 {
+            break;
+        }
+    }
+    nv_rs_bringup_note(pci, NOTE_GSP_OBS_LOG_NZ, (tries << 16) | nz);
+    let mut i = 0;
+    while i < 8 {
+        nv_rs_bringup_note(pci, NOTE_GSP_OBS_LOG + i as u32, first[i]);
+        i += 1;
+    }
+    let offs = [CMDQ_OFF, STATQ_OFF];
+    let ids = [NOTE_GSP_OBS_CMDQ, NOTE_GSP_OBS_STATQ];
+    let mut q = 0;
+    while q < 2 {
+        if dma
+            .read_backing(&bm.bufs[BM_QUEUE].backing, offs[q], buf)
+            .is_ok()
+        {
+            let _ = nz_dwords(buf, &mut first);
+            let mut i = 0;
+            while i < 8 {
+                nv_rs_bringup_note(pci, ids[q] + i as u32, first[i]);
+                i += 1;
+            }
+        }
+        q += 1;
+    }
+}
+
 /// Stage B (`fwsec_stage=3`): the real normal-boot front half (`bootstrap_normal`: FWSEC-FRTS, reset
 /// into RISC-V, LibOS args, Booter Load, FALCON_OS, RISC-V check), a state snapshot, then the reference
 /// teardown. No RPCs are exchanged, so the GSP-RM it starts has nothing to talk to; the teardown resets
@@ -1026,6 +1110,7 @@ fn bootstrap_error_code(e: BootstrapError) -> u32 {
 unsafe fn run_stage_b(
     pci: *mut c_void,
     host: &mut KernelSequencerHost<'_>,
+    dma: &mut LinuxDma,
     bm: &BootMem,
     frts_offset: u64,
     wpr_meta_pa: u64,
@@ -1055,6 +1140,9 @@ unsafe fn run_stage_b(
             Err(e) => bootstrap_error_code(e),
         },
     );
+    if r.is_ok() {
+        observe_gsp(pci, dma, bm);
+    }
     let bad = 0xdead_dead;
     let state = [
         GSP_FALCON.base + REG_MAILBOX0,
@@ -1170,7 +1258,7 @@ unsafe fn fwsec_and_booters(
     }
     if nv_rs_fwsec_stage() == 3 {
         if fwsec.is_ok() && booters_ok && family == GspFirmwareChipFamily::Ad10x {
-            return run_stage_b(pci, &mut host, bm, frts_offset, wpr_meta_pa, chip_id0);
+            return run_stage_b(pci, &mut host, dma, bm, frts_offset, wpr_meta_pa, chip_id0);
         }
         return Err(-22);
     }
