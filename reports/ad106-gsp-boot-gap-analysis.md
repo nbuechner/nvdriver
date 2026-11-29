@@ -536,3 +536,24 @@ mailbox0, last mailbox1), which shows whether anything on the GSP side moves.
   from our own DMA buffers), (2) a diagnostic build that leaves the radix3/ELF/signature pages unmodified and compares them
   with the source after the GSP ran (detects whether the GSP read/wrote them at all, i.e. whether its DMA works),
   (3) comparing the descriptor/manifest offsets given to Booter with `kgspExecuteBooterLoad`'s use of the WPR meta fields.
+
+## mmiotrace of the stock driver's GSP boot on this card (user-approved, `tools/trace_stock_boot.sh`)
+
+The stock 620.73.04 open module was loaded under `mmiotrace` (nvidia-smi rc 0, P0, no oops, taint unchanged). 220k BAR0 accesses
+captured (`reports/stock-boot-*.mmiotrace`, 21 MB, git-ignored; `tools/analyze_mmiotrace.py` summarises it). The GPU is
+initialised during `modprobe nvidia` (probe), not at first open.
+
+Stock sequence, compared with ours:
+- Identical to ours: `msgq` head register zeroed first (`0x110c00 <= 0`), GSP reset (`0x1103c0` 1 then 0), FWSEC DMA load loop
+  (`0x110114/11c/118`), result checks, GSP reset again, `BCR 0x111668 <= 0x111`, mailboxes `0x110040/44 <= libos args`, SEC2
+  Booter start, poll `0x840100` until halted (0x10), SEC2 mailboxes read (0), `FALCON_OS 0x110080 <= 0`, RISC-V CPUCTL read
+  (`0x111388 = 0x80`), then `0x110c84 <= 0` (msgqRxLink) and `0x110c00 <= 1` (first command) 37 ms later, i.e. the GSP
+  created its status queue header within ~37 ms of the start. In our runs it never does.
+- **Writes in the stock boot before the GSP is touched that we never do:**
+  1. `0x100c40 <= 0x0` then `0x100c10 <= 0x00fed340`: `NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI/ADDR` = the **FB flush sysmem
+     buffer** (a zeroed sysmem page at 0xfed34000, `kmemsysProgramSysmemFlushBuffer_GA100`). GSP-RM asserts the register is
+     non-zero (`kmemsysAssertSysmemFlushBufferValid`); an FLR leaves it 0. Our driver never programmed it. Implemented
+     (note 47530043 = value written): one zeroed 4 KiB DMA page, HI then LO, before FWSEC/Booter.
+  2. `0x88080 <= 0x293f` (twice): PCIe device control through the PCI config mirror (relaxed ordering, no-snoop, MPS 256,
+     MRRS 512). Our run now reads and posts the current value (note 47530053) to see whether it matters.
+  3. `0x9410/0x9400 <= unix time in ns`: PTIMER is set to the host time (and `NVGMC_SI_SYS_TIMER_OFFSET_NS`). Not done yet.

@@ -128,6 +128,8 @@ const NOTE_GSP_HS_LINK: u32 = 0x4753_0090;
 /// Ada scrubber handoff register `NV_PGC6_BSI_SECURE_SCRATCH_15` (0x1180fc) before the boot; bits 31:29 >= 3 = done.
 /// `WPR2_ADDR_LO` after the boot attempt: it should have dropped from the FRTS region to the full GSP WPR start (0x03f3f000 for stock).
 const NOTE_GSP_WPR2_LO: u32 = 0x4753_0042;
+/// Value written to `NV_PFB_NISO_FLUSH_SYSMEM_ADDR` (flush buffer address >> 8).
+const NOTE_GSP_FLUSH_ADDR: u32 = 0x4753_0043;
 const NOTE_GSP_SCRUBBER: u32 = 0x4753_0041;
 /// GSP mailbox0/1 sampled every 100 ms for 3 s after the start: `(changes << 16) | tries`, then the last mailbox0 and 1.
 const NOTE_GSP_MBOX_SAMPLE: u32 = 0x4753_00a0;
@@ -398,7 +400,10 @@ const BM_BINDATA_PT: usize = BM_LOGS + BM_MAX_LOGS;
 const BM_FWSEC: usize = BM_BINDATA_PT + 1;
 const BM_BOOTER_LOAD: usize = BM_FWSEC + 1;
 const BM_BOOTER_UNLOAD: usize = BM_BOOTER_LOAD + 1;
-const BM_CHUNKS: usize = BM_BOOTER_UNLOAD + 1;
+/// The FB flush sysmem buffer (`pKernelMemorySystem->sysmemFlushBuffer`): one zeroed page whose address goes to
+/// `NV_PFB_NISO_FLUSH_SYSMEM_ADDR`. GSP-RM asserts it is non-zero (`kmemsysAssertSysmemFlushBufferValid`).
+const BM_FLUSH: usize = BM_BOOTER_UNLOAD + 1;
+const BM_CHUNKS: usize = BM_FLUSH + 1;
 /// The image is split into 2 MiB coherent allocations (page-table entries map each 4 KiB page),
 /// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB in total for
 /// the GSP-RM image and the `ucodes_*.bin` image (9 + 27 chunks for 620.73.04 Ada).
@@ -529,6 +534,7 @@ impl Drop for HeapBytes {
 
 #[derive(Clone, Copy)]
 struct BootAddrs {
+    flush_buffer: u64,
     radix3_root: u64,
     signature: u64,
     libos_args: u64,
@@ -785,7 +791,11 @@ unsafe fn prepare_boot_memory(
     };
     let libos_args = build_queue_args_and_logs(dma, ws, bm, family, bindata)?;
     bm.flush_all(dma);
+    let flush_buffer = bm.alloc_at(dma, BM_FLUSH, 0x1000)?;
+    bm.write(dma, BM_FLUSH, 0, &ZERO_PAGE)?;
+    bm.flush_all(dma);
     bm.addrs = BootAddrs {
+        flush_buffer,
         radix3_root,
         signature,
         libos_args,
@@ -1411,6 +1421,17 @@ unsafe fn run_stage_b(
         NOTE_GSP_SCRUBBER,
         host.read32(0x0011_80fc).unwrap_or(0xdead_dead),
     );
+    // `kmemsysProgramSysmemFlushBuffer_GA100`: the stock driver writes NV_PFB_NISO_FLUSH_SYSMEM_ADDR_HI (0x100c40),
+    // then NV_PFB_NISO_FLUSH_SYSMEM_ADDR (0x100c10) with `addr >> 8`, long before the GSP boot (mmiotrace of the stock
+    // driver on this card: 0x100c40 = 0, 0x100c10 = 0x00fed340). An FLR leaves both at 0.
+    {
+        let a = bm.addrs.flush_buffer >> 8;
+        let _ = host.write32(0x0010_0c40, ((a >> 32) as u32) & 0x00ff_ffff);
+        let _ = host.write32(0x0010_0c10, a as u32);
+        nv_rs_bringup_note(pci, NOTE_GSP_FLUSH_ADDR, a as u32);
+        // PCIe device control via the config mirror: the stock driver writes 0x293f here (0x88080) before the boot.
+        nv_rs_bringup_note(pci, NOTE_GSP_FLUSH_ADDR + 0x10, host.read32(0x0008_8080).unwrap_or(0xdead_dead));
+    }
     // `msgqTxCreate` ends by zeroing the command queue head register.
     let _ = host.write32(NV_PGSP_QUEUE_HEAD_0, 0);
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEB_BOOT, 0xffff_ffff);

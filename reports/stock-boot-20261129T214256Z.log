@@ -1,0 +1,40 @@
+21:42:56 start; kernel 7.3.6 tainted 12289
+kernel.panic = 30
+21:43:00 stock stack unloaded; GPU driver: 
+21:43:01 mmiotrace on, writing /home/ravage/git/nvdriver/reports/stock-boot-20261129T214256Z.mmiotrace
+NVIDIA GeForce RTX 4060 Ti, P0
+21:43:04 nvidia-smi rc=0
+[ 2025.143881] smpboot: CPU 12 is now offline
+[ 2025.145631] Spectre V2 : Update user space SMT mitigation: STIBP off
+[ 2025.145700] mmiotrace: CPU12 is down.
+[ 2025.157383] smpboot: CPU 13 is now offline
+[ 2025.159256] mmiotrace: CPU13 is down.
+[ 2025.167422] smpboot: CPU 14 is now offline
+[ 2025.169681] mmiotrace: CPU14 is down.
+[ 2025.181524] smpboot: CPU 15 is now offline
+[ 2025.183404] mmiotrace: CPU15 is down.
+[ 2025.195522] smpboot: CPU 16 is now offline
+[ 2025.198291] mmiotrace: CPU16 is down.
+[ 2025.207656] smpboot: CPU 17 is now offline
+[ 2025.210261] mmiotrace: CPU17 is down.
+[ 2025.220486] smpboot: CPU 18 is now offline
+[ 2025.221992] mmiotrace: CPU18 is down.
+[ 2025.235128] smpboot: CPU 19 is now offline
+[ 2025.236634] mmiotrace: CPU19 is down.
+[ 2025.248563] smpboot: CPU 20 is now offline
+[ 2025.250227] mmiotrace: CPU20 is down.
+[ 2025.260458] smpboot: CPU 21 is now offline
+[ 2025.261687] mmiotrace: CPU21 is down.
+[ 2025.274628] smpboot: CPU 22 is now offline
+[ 2025.276559] mmiotrace: CPU22 is down.
+[ 2025.305860] smpboot: CPU 23 is now offline
+[ 2025.309409] mmiotrace: CPU23 is down.
+[ 2025.309411] mmiotrace: enabled.
+[ 2025.482609] nvidia-nvlink: Nvlink Core is being initialized, major device number 510
+
+[ 2025.496974] nvidia 0000:0b:00.0: vgaarb: VGA decodes changed: olddecodes=none,decodes=none:owns=io+mem
+[ 2028.909591] NVRM: loading NVIDIA UNIX Open Kernel Module for x86_64  620.73.04  Release Build  (dvs-builder@U22-I3-C08-04-1)  Sat Nov 14 00:32:02 UTC 2026
+21:43:06 RESTORE: tracer off, loading the rest of the stock stack
+21:43:07 RESTORE: starting gdm
+21:43:55 driver on 0000:0b:00.0: nvidia; tainted 12289
+21:43:55 trace: /home/ravage/git/nvdriver/reports/stock-boot-20261129T214256Z.mmiotrace (21209241 bytes)

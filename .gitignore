@@ -25,3 +25,6 @@ __pycache__/
 /reports/vfio-guest-*.log
 
 /_stage/
+
+# Raw mmiotrace captures of the stock driver stay local
+reports/stock-boot-*.mmiotrace
