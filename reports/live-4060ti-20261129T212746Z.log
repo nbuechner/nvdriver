@@ -1,0 +1,265 @@
+21:27:46 start; kernel 7.3.6 tainted 12289
+kernel.panic = 30
+21:27:47 stopping gdm
+21:27:49 unloading stock stack
+21:27:50 insmod nvidia_rs pci_target=0000:0b:00.0 bringup=1  fwsec_stage=4 (live dmesg: /home/ravage/git/nvdriver/reports/live-4060ti-20261129T212746Z.dmesg)
+21:27:50 insmod rc=0
+21:27:55 first open of /dev/nvidia-rs-0000:0b:00.0
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import os,sys; os.close(os.open(sys.argv[1], os.O_RDWR)); print("open ok")
+                            ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+OSError: [Errno 125] Operation canceled: '/dev/nvidia-rs-0000:0b:00.0'
+21:28:03 first open rc=1
+21:28:07 stage A: WPR2_ADDR_HI after teardown = 03ffae00
+21:28:07 ---- dmesg after load
+[ 1114.884082] nvidia_rs 0000:0b:00.0: BAR 1 [mem 0xd0000000-0xdfffffff 64bit pref]: releasing
+[ 1114.884089] nvidia_rs 0000:0b:00.0: BAR 3 [mem 0xe0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884109] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884115] pcieport 0000:00:03.1: bridge window [mem size 0x402000000 64bit pref]: can't assign; no space
+[ 1114.884117] pcieport 0000:00:03.1: bridge window [mem size 0x402000000 64bit pref]: failed to assign
+[ 1114.884120] pcieport 0000:00:03.1: bridge window [mem size 0x402000000 64bit pref]: can't assign; no space
+[ 1114.884121] pcieport 0000:00:03.1: bridge window [mem size 0x402000000 64bit pref]: failed to assign
+[ 1114.884124] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x400000000 64bit pref]: can't assign; no space
+[ 1114.884126] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x400000000 64bit pref]: failed to assign
+[ 1114.884128] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884130] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884132] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x400000000 64bit pref]: can't assign; no space
+[ 1114.884133] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x400000000 64bit pref]: failed to assign
+[ 1114.884135] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884137] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884139] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884142] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884146] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884158] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884160] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884164] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884167] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884171] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't claim; no address assigned
+[ 1114.884173] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x10000000 64bit pref]: can't claim; no address assigned
+[ 1114.884191] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884195] pcieport 0000:00:03.1: bridge window [mem size 0x202000000 64bit pref]: can't assign; no space
+[ 1114.884197] pcieport 0000:00:03.1: bridge window [mem size 0x202000000 64bit pref]: failed to assign
+[ 1114.884199] pcieport 0000:00:03.1: bridge window [mem size 0x202000000 64bit pref]: can't assign; no space
+[ 1114.884200] pcieport 0000:00:03.1: bridge window [mem size 0x202000000 64bit pref]: failed to assign
+[ 1114.884203] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x200000000 64bit pref]: can't assign; no space
+[ 1114.884205] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x200000000 64bit pref]: failed to assign
+[ 1114.884206] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884208] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884210] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x200000000 64bit pref]: can't assign; no space
+[ 1114.884212] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x200000000 64bit pref]: failed to assign
+[ 1114.884214] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884215] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884217] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884220] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884223] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884235] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884237] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884241] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884244] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884248] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't claim; no address assigned
+[ 1114.884250] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x10000000 64bit pref]: can't claim; no address assigned
+[ 1114.884268] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884271] pcieport 0000:00:03.1: bridge window [mem size 0x102000000 64bit pref]: can't assign; no space
+[ 1114.884273] pcieport 0000:00:03.1: bridge window [mem size 0x102000000 64bit pref]: failed to assign
+[ 1114.884275] pcieport 0000:00:03.1: bridge window [mem size 0x102000000 64bit pref]: can't assign; no space
+[ 1114.884277] pcieport 0000:00:03.1: bridge window [mem size 0x102000000 64bit pref]: failed to assign
+[ 1114.884279] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x100000000 64bit pref]: can't assign; no space
+[ 1114.884281] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x100000000 64bit pref]: failed to assign
+[ 1114.884282] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884284] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884286] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x100000000 64bit pref]: can't assign; no space
+[ 1114.884288] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x100000000 64bit pref]: failed to assign
+[ 1114.884289] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884291] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884293] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884295] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884299] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884311] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884313] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884317] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884320] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884324] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't claim; no address assigned
+[ 1114.884326] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x10000000 64bit pref]: can't claim; no address assigned
+[ 1114.884344] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884347] pcieport 0000:00:03.1: bridge window [mem size 0x82000000 64bit pref]: can't assign; no space
+[ 1114.884348] pcieport 0000:00:03.1: bridge window [mem size 0x82000000 64bit pref]: failed to assign
+[ 1114.884350] pcieport 0000:00:03.1: bridge window [mem size 0x82000000 64bit pref]: can't assign; no space
+[ 1114.884352] pcieport 0000:00:03.1: bridge window [mem size 0x82000000 64bit pref]: failed to assign
+[ 1114.884354] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x80000000 64bit pref]: can't assign; no space
+[ 1114.884356] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x80000000 64bit pref]: failed to assign
+[ 1114.884358] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884360] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884362] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x80000000 64bit pref]: can't assign; no space
+[ 1114.884363] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x80000000 64bit pref]: failed to assign
+[ 1114.884365] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884367] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884369] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884371] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884375] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884386] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884388] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884392] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884395] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884399] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't claim; no address assigned
+[ 1114.884401] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x10000000 64bit pref]: can't claim; no address assigned
+[ 1114.884419] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884422] pcieport 0000:00:03.1: bridge window [mem size 0x42000000 64bit pref]: can't assign; no space
+[ 1114.884424] pcieport 0000:00:03.1: bridge window [mem size 0x42000000 64bit pref]: failed to assign
+[ 1114.884426] pcieport 0000:00:03.1: bridge window [mem size 0x42000000 64bit pref]: can't assign; no space
+[ 1114.884427] pcieport 0000:00:03.1: bridge window [mem size 0x42000000 64bit pref]: failed to assign
+[ 1114.884430] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x40000000 64bit pref]: can't assign; no space
+[ 1114.884431] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x40000000 64bit pref]: failed to assign
+[ 1114.884433] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884435] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884437] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x40000000 64bit pref]: can't assign; no space
+[ 1114.884438] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x40000000 64bit pref]: failed to assign
+[ 1114.884440] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884442] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884444] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884446] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884450] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884461] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884463] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884467] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884470] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884475] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't claim; no address assigned
+[ 1114.884476] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x10000000 64bit pref]: can't claim; no address assigned
+[ 1114.884494] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884499] pcieport 0000:00:03.1: bridge window [mem size 0x22000000 64bit pref]: can't assign; no space
+[ 1114.884500] pcieport 0000:00:03.1: bridge window [mem size 0x22000000 64bit pref]: failed to assign
+[ 1114.884503] pcieport 0000:00:03.1: bridge window [mem size 0x22000000 64bit pref]: can't assign; no space
+[ 1114.884505] pcieport 0000:00:03.1: bridge window [mem size 0x22000000 64bit pref]: failed to assign
+[ 1114.884507] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x20000000 64bit pref]: can't assign; no space
+[ 1114.884509] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x20000000 64bit pref]: failed to assign
+[ 1114.884510] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884512] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884514] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x20000000 64bit pref]: can't assign; no space
+[ 1114.884516] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x20000000 64bit pref]: failed to assign
+[ 1114.884517] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't assign; no space
+[ 1114.884519] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: failed to assign
+[ 1114.884521] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884523] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884527] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884538] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884549] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884553] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884557] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884562] nvidia_rs 0000:0b:00.0: BAR 3 [mem size 0x02000000 64bit pref]: can't claim; no address assigned
+[ 1114.884564] nvidia_rs 0000:0b:00.0: BAR 1 [mem size 0x10000000 64bit pref]: can't claim; no address assigned
+[ 1114.884582] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: releasing
+[ 1114.884586] pcieport 0000:00:03.1: bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]: assigned
+[ 1114.884589] nvidia_rs 0000:0b:00.0: BAR 1 [mem 0xd0000000-0xdfffffff 64bit pref]: assigned
+[ 1114.884600] nvidia_rs 0000:0b:00.0: BAR 3 [mem 0xe0000000-0xe1ffffff 64bit pref]: assigned
+[ 1114.884612] pcieport 0000:00:03.1: PCI bridge to [bus 0b]
+[ 1114.884614] pcieport 0000:00:03.1:   bridge window [io  0xe000-0xefff]
+[ 1114.884618] pcieport 0000:00:03.1:   bridge window [mem 0xfb000000-0xfc0fffff]
+[ 1114.884621] pcieport 0000:00:03.1:   bridge window [mem 0xd0000000-0xe1ffffff 64bit pref]
+[ 1114.884983] nvidia_rs 0000:0b:00.0: Rust PCI/DMA preparation complete; engine initialization and CUDA unavailable
+[ 1114.885079] nvidia_rs: /dev/nvidia-rsctl protocol 2; GPU/CUDA unsupported
+[ 1119.983645] nvidia_rs 0000:0b:00.0: bringup note 47530002 00000005
+[ 1119.983650] nvidia_rs 0000:0b:00.0: bringup note 47530001 00000001
+[ 1119.994173] nvidia_rs 0000:0b:00.0: bringup note 47530003 0116e898
+[ 1120.038188] nvidia_rs 0000:0b:00.0: bringup note 4753000e 00009000
+[ 1120.038193] nvidia_rs 0000:0b:00.0: bringup note 47530006 0009000b
+[ 1120.038195] nvidia_rs 0000:0b:00.0: bringup note 47530007 001b001d
+[ 1120.038199] nvidia_rs 0000:0b:00.0: bringup note 47530040 00003ffc
+[ 1120.038202] nvidia_rs 0000:0b:00.0: bringup note 47530001 00000002
+[ 1120.389435] nvidia_rs 0000:0b:00.0: bringup note 47530008 00000425
+[ 1120.389578] nvidia_rs 0000:0b:00.0: bringup note 4753000f 00000001
+[ 1120.389581] nvidia_rs 0000:0b:00.0: bringup note 47530030 ffffffff
+[ 1120.541201] nvidia_rs 0000:0b:00.0: bringup note 47530030 00000000
+[ 1123.970705] kauditd_printk_skb: 7 callbacks suppressed
+[ 1123.970709] audit: type=1400 audit(1795987679.649:555): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=55922 comm="fusermount3" capability=1  capname="dac_override"
+[ 1123.970714] audit: type=1400 audit(1795987679.649:556): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=55922 comm="fusermount3" capability=7  capname="setuid"
+[ 1123.970815] audit: type=1400 audit(1795987679.649:557): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=55926 comm="fusermount3" capability=7  capname="setuid"
+[ 1123.974106] audit: type=1400 audit(1795987679.652:558): apparmor="DENIED" operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="fusermount3" name="/" pid=55927 comm="fusermount3" flags="rw, rprivate"
+[ 1124.541177] nvidia_rs 0000:0b:00.0: bringup note 47530090 7fffffff
+[ 1127.541165] nvidia_rs 0000:0b:00.0: bringup note 47530050 001e0001
+[ 1127.541170] nvidia_rs 0000:0b:00.0: bringup note 47530051 00000000
+[ 1127.541173] nvidia_rs 0000:0b:00.0: bringup note 47530052 00000000
+[ 1127.541175] nvidia_rs 0000:0b:00.0: bringup note 47530053 bffa0000
+[ 1127.541177] nvidia_rs 0000:0b:00.0: bringup note 47530054 00000000
+[ 1127.541179] nvidia_rs 0000:0b:00.0: bringup note 47530055 00000000
+[ 1127.541181] nvidia_rs 0000:0b:00.0: bringup note 47530056 00000000
+[ 1127.541182] nvidia_rs 0000:0b:00.0: bringup note 47530057 00000000
+[ 1127.541184] nvidia_rs 0000:0b:00.0: bringup note 47530058 00000000
+[ 1127.541187] nvidia_rs 0000:0b:00.0: bringup note 47530080 00000001
+[ 1127.541189] nvidia_rs 0000:0b:00.0: bringup note 47530081 00000001
+[ 1127.541191] nvidia_rs 0000:0b:00.0: bringup note 47530082 00000001
+[ 1127.541193] nvidia_rs 0000:0b:00.0: bringup note 47530083 00000001
+[ 1127.541196] nvidia_rs 0000:0b:00.0: bringup note 47530084 00000001
+[ 1127.541198] nvidia_rs 0000:0b:00.0: bringup note 47530085 00000001
+[ 1127.541200] nvidia_rs 0000:0b:00.0: bringup note 47530086 00000001
+[ 1127.541203] nvidia_rs 0000:0b:00.0: bringup note 47530060 00000002
+[ 1127.541204] nvidia_rs 0000:0b:00.0: bringup note 47530061 00040000
+[ 1127.541206] nvidia_rs 0000:0b:00.0: bringup note 47530062 00001000
+[ 1127.541208] nvidia_rs 0000:0b:00.0: bringup note 47530063 0000003f
+[ 1127.541210] nvidia_rs 0000:0b:00.0: bringup note 47530064 00001000
+[ 1127.541212] nvidia_rs 0000:0b:00.0: bringup note 47530065 00000000
+[ 1127.541214] nvidia_rs 0000:0b:00.0: bringup note 47530066 00000000
+[ 1127.541216] nvidia_rs 0000:0b:00.0: bringup note 47530067 00000000
+[ 1127.541219] nvidia_rs 0000:0b:00.0: bringup note 47530070 fffffff4
+[ 1127.541221] nvidia_rs 0000:0b:00.0: bringup note 47530068 00000000
+[ 1127.541223] nvidia_rs 0000:0b:00.0: bringup note 47530069 00000000
+[ 1127.541225] nvidia_rs 0000:0b:00.0: bringup note 4753006a 00000000
+[ 1127.541226] nvidia_rs 0000:0b:00.0: bringup note 4753006b 00000000
+[ 1127.541228] nvidia_rs 0000:0b:00.0: bringup note 4753006c 00000000
+[ 1127.541230] nvidia_rs 0000:0b:00.0: bringup note 4753006d 00000000
+[ 1127.541232] nvidia_rs 0000:0b:00.0: bringup note 4753006e 00000000
+[ 1127.541234] nvidia_rs 0000:0b:00.0: bringup note 4753006f 00000000
+[ 1127.541239] nvidia_rs 0000:0b:00.0: bringup note 47530031 00000000
+[ 1127.541243] nvidia_rs 0000:0b:00.0: bringup note 47530032 00000000
+[ 1127.541246] nvidia_rs 0000:0b:00.0: bringup note 47530033 00000000
+[ 1127.541250] nvidia_rs 0000:0b:00.0: bringup note 47530034 00000000
+[ 1127.541254] nvidia_rs 0000:0b:00.0: bringup note 47530035 00000080
+[ 1127.541258] nvidia_rs 0000:0b:00.0: bringup note 47530036 00000000
+[ 1127.541262] nvidia_rs 0000:0b:00.0: bringup note 47530037 03ffae00
+[ 1127.541266] nvidia_rs 0000:0b:00.0: bringup note 47530038 00000000
+[ 1127.541270] nvidia_rs 0000:0b:00.0: bringup note 47530039 00000000
+[ 1127.541274] nvidia_rs 0000:0b:00.0: bringup note 4753003a badf5720
+[ 1127.541276] nvidia_rs 0000:0b:00.0: bringup note 4753000c ffffffff
+[ 1127.543553] nvidia_rs 0000:0b:00.0: bringup note 4753000c 00020088
+[ 1127.543557] nvidia_rs 0000:0b:00.0: bringup note 4753000d 03ffae00
+21:28:07 ---- nodes / driver
+drwxr-xr-x   2 root root            80 Nov 29 22:09 nvidia-caps
+crw-rw-rw-   1 root root    195,   254 Nov 29 22:09 nvidia-modeset
+crw-------   1 root root     10,   265 Nov 29 22:27 nvidia-rs-0000:0b:00.0
+crw-------   1 root root     10,   263 Nov 29 22:27 nvidia-rs-rmapi-ctl
+crw-------   1 root root     10,   266 Nov 29 22:27 nvidia-rs-rmapi-gpu0
+crw-------   1 root root     10,   264 Nov 29 22:27 nvidia-rs-uvm
+crw-------   1 root root     10,   267 Nov 29 22:27 nvidia-rsctl
+crw-rw-rw-   1 root root    508,     0 Nov 29 22:09 nvidia-uvm
+crw-rw-rw-   1 root root    508,     1 Nov 29 22:09 nvidia-uvm-tools
+crw-rw-rw-   1 root root    195,     0 Nov 29 22:09 nvidia0
+crw-rw-rw-   1 root root    195,   255 Nov 29 22:09 nvidiactl
+21:28:07 driver on 0000:0b:00.0: nvidia_rs
+21:28:07 ---- dmesg after settle
+[ 1127.541223] nvidia_rs 0000:0b:00.0: bringup note 47530069 00000000
+[ 1127.541225] nvidia_rs 0000:0b:00.0: bringup note 4753006a 00000000
+[ 1127.541226] nvidia_rs 0000:0b:00.0: bringup note 4753006b 00000000
+[ 1127.541228] nvidia_rs 0000:0b:00.0: bringup note 4753006c 00000000
+[ 1127.541230] nvidia_rs 0000:0b:00.0: bringup note 4753006d 00000000
+[ 1127.541232] nvidia_rs 0000:0b:00.0: bringup note 4753006e 00000000
+[ 1127.541234] nvidia_rs 0000:0b:00.0: bringup note 4753006f 00000000
+[ 1127.541239] nvidia_rs 0000:0b:00.0: bringup note 47530031 00000000
+[ 1127.541243] nvidia_rs 0000:0b:00.0: bringup note 47530032 00000000
+[ 1127.541246] nvidia_rs 0000:0b:00.0: bringup note 47530033 00000000
+[ 1127.541250] nvidia_rs 0000:0b:00.0: bringup note 47530034 00000000
+[ 1127.541254] nvidia_rs 0000:0b:00.0: bringup note 47530035 00000080
+[ 1127.541258] nvidia_rs 0000:0b:00.0: bringup note 47530036 00000000
+[ 1127.541262] nvidia_rs 0000:0b:00.0: bringup note 47530037 03ffae00
+[ 1127.541266] nvidia_rs 0000:0b:00.0: bringup note 47530038 00000000
+[ 1127.541270] nvidia_rs 0000:0b:00.0: bringup note 47530039 00000000
+[ 1127.541274] nvidia_rs 0000:0b:00.0: bringup note 4753003a badf5720
+[ 1127.541276] nvidia_rs 0000:0b:00.0: bringup note 4753000c ffffffff
+[ 1127.543553] nvidia_rs 0000:0b:00.0: bringup note 4753000c 00020088
+[ 1127.543557] nvidia_rs 0000:0b:00.0: bringup note 4753000d 03ffae00
+21:28:12 RECOVERY: WPR2 still up; unloading nvidia_rs and doing a PCI function reset (FLR) of 0000:0b:00.0
+21:28:12 FLR rc=0 ; waiting for the device to settle
+21:28:15 RESTORE: unloading nvidia_rs if loaded
+21:28:15 RESTORE: loading stock stack
+21:28:17 RESTORE: starting gdm
+21:28:17 driver on 0000:0b:00.0: nvidia
+21:28:17 tainted: 12289
+21:28:17 done. log: /home/ravage/git/nvdriver/reports/live-4060ti-20261129T212746Z.log

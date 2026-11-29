@@ -429,3 +429,22 @@ Reading `kgspSendInitRpcs_IMPL`, `_kgspPrepareSystemInfo` and `_kgspEncodeSystem
   A response of any kind, even an error status, proves GSP-RM is alive and reading the command queue.
 - Then the usual observation and teardown run (the unload still lacks the proper GMCAPI/RPC shutdown, so WPR2 stays up
   and the FLR recovery is needed).
+
+## Stage C, first run: status queue never linked, GSP wrote nothing
+
+- Bootstrap OK as before; the handshake stopped at the first step: `47530090 = 0x7fffffff` (status-queue link timed
+  out after 4 s: the GSP never wrote a valid `msgqTxHeader` into its status queue). All seven LibOS log buffers still
+  hold only the one self-address dword (`47530080..86 = 1`). No IOMMU fault or AER event in the kernel log during the run.
+  Clean unload/FLR/restore again (no reboot).
+- So GSP-RM (or whatever runs after GspRmBoot) writes nothing to system memory at all, and no fault is raised. The core
+  is "active" (RISC-V CPUCTL 0x80, no priv error, trace index 0). Candidates, none yet separable from the host:
+  1. GspRmBoot/GSP-RM is blocked waiting on a precondition we do not provide (the GSP cannot be read out via the
+     falcon block once in RISC-V mode, so mailbox/PC are invisible),
+  2. the WPR meta / radix3 / signature contents differ from what GspRmBoot verifies and it parks before logging,
+  3. GSP-side sysmem access differs from SEC2's (FBIF aperture/coherency setup done by Booter/GspRmBoot),
+  4. a firmware/bindata mismatch between `gsp_boot_ad102.bin` (AD102 bindata) and the card's GSP-RM image
+     (the AD106 signature/boot ucode variant).
+- Next experiments worth their risk, in order: (a) sample the GSP mailboxes / RISC-V registers over several seconds to
+  see whether anything moves, (b) compare every WPR-meta field and the radix3 root with a capture of what the stock
+  driver programs for this card (read-only: the stock driver's WPR2 and the GSP's FB-side state are visible while it
+  runs), (c) confirm AD106 uses the AD102 boot ucodes in the reference (`kgspGetBinArchiveGspRmBoot_*` mapping).
