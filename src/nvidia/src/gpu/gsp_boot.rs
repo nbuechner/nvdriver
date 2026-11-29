@@ -495,7 +495,7 @@ impl GspRadix3Layout {
             return Err(invalid);
         }
         // Zap the page tables, then fill the PDE levels (`i < 2` in the reference loop).
-        pt.fill(0);
+        super::nomem::zero(pt);
         let lvl_pages = [self.lvl0_pages, self.lvl1_pages, self.lvl2_pages];
         let mut table_off = 0u64; // byte offset of level `i`
         let mut i = 0usize;
@@ -540,8 +540,8 @@ impl GspRadix3Layout {
         let pt = self.pt_bytes as usize;
         let total = self.total_bytes() as usize;
         self.build_tables(&mut out[..pt], page_addr)?;
-        out[pt..pt + data.len()].copy_from_slice(data);
-        out[pt + data.len()..total].fill(0);
+        super::nomem::copy(&mut out[pt..pt + data.len()], data);
+        super::nomem::zero(&mut out[pt + data.len()..total]);
         Ok(())
     }
 }

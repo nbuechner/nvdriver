@@ -50,7 +50,7 @@ correct outcome.
 |---|---|---|
 | 1. radix3 page tables (`GspRadix3Layout::build_tables/build`) | done | byte-exact vs transliteration of `kgspCreateRadix3`, table walk, chunked allocation |
 | 4. shared queue layout, `GSP_ARGUMENTS_CACHED`, LibOS init args, log regions (`gsp_init_args.rs`) | done | bytes match the real 620.73.04 C structs (`tools/oracle_gsp_init_args.py`, 2/2) |
-| wiring into `boot_gsp_rm` (chunked DMA, copy image/signature, write args) | next | needs a live run to validate |
+| wiring into `boot_gsp_rm` (2 MiB DMA chunks for the image, tables, signature, shared queue, args, logs, LibOS args; un-aliased the boot config) | done offline, **not yet run live** | builds; `check_kernel_module.py` passes (largest stack 1000, no GOT); new note `47530006` = `(chunks << 16) \| pt_pages` |
 | 2. FWSEC-FRTS, 3. SEC2 Booter Load, 5. real RPC payloads | open | hardware-dependent |
 
 ## Work needed for a real Ada boot

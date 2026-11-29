@@ -105,7 +105,7 @@ impl SharedQueueLayout {
         if pt.len() as u64 != self.page_table_bytes {
             return None;
         }
-        pt.fill(0);
+        super::nomem::zero(pt);
         let mut first = 0;
         let mut i = 0u64;
         while i < self.page_table_entries as u64 {
@@ -158,7 +158,7 @@ pub struct MessageQueueInitArguments {
 
 impl MessageQueueInitArguments {
     pub fn write_le(&self, out: &mut [u8; MQ_INIT_ARGS_BYTES]) {
-        out.fill(0);
+        super::nomem::zero(out);
         out[0..8].copy_from_slice(&self.flags.to_le_bytes());
         out[8..16].copy_from_slice(&self.shared_mem_phys_addr.to_le_bytes());
         out[16..24].copy_from_slice(&self.cmd_queue_offset.to_le_bytes());
@@ -198,13 +198,13 @@ impl GspArgumentsCached {
     }
 
     pub fn write_le(&self, out: &mut [u8; GSP_ARGUMENTS_CACHED_BYTES]) {
-        out.fill(0);
+        super::nomem::zero(out);
         out[0..4].copy_from_slice(&GSP_ARGUMENTS_MAGIC.to_le_bytes());
         out[4..6].copy_from_slice(&(GSP_ARGUMENTS_CACHED_BYTES as u16).to_le_bytes());
         out[8..16].copy_from_slice(&self.flags.to_le_bytes());
         let mut mq = [0u8; MQ_INIT_ARGS_BYTES];
         self.message_queue.write_le(&mut mq);
-        out[16..16 + MQ_INIT_ARGS_BYTES].copy_from_slice(&mq);
+        super::nomem::copy(&mut out[16..16 + MQ_INIT_ARGS_BYTES], &mq);
         // srInitArguments at 80 (oldLevel/flags = 0 on a normal boot).
         out[100..104].copy_from_slice(&self.gpu_instance.to_le_bytes());
         out[152..160].copy_from_slice(&self.bindata_radix3.to_le_bytes());
@@ -275,10 +275,59 @@ pub const fn log_regions_for(family: GspFirmwareChipFamily) -> &'static [LogRegi
     }
 }
 
+/// Writes one 32-byte `LibosMemoryRegionInitArgument` (`id8`, `pa`, `size`, `kind` at 24, `loc`
+/// at 25, rest zero) into `out[..32]`. The tag is encoded like `_kgspGenerateInitArgId`.
+pub fn write_libos_region(
+    out: &mut [u8],
+    id: &[u8],
+    pa: u64,
+    size: u64,
+    kind: LibosMemoryRegionKind,
+    loc: LibosMemoryRegionLoc,
+) {
+    let o = &mut out[..32];
+    o[0..8].copy_from_slice(&encode_libos_id8(id).to_le_bytes());
+    o[8..16].copy_from_slice(&pa.to_le_bytes());
+    o[16..24].copy_from_slice(&size.to_le_bytes());
+    o[24] = kind as u8;
+    o[25] = loc as u8;
+    super::nomem::zero(&mut o[26..32]);
+}
+
+/// Index of the `RMARGS` entry, i.e. the number of log regions that precede it.
+pub const fn rmargs_index(family: GspFirmwareChipFamily) -> usize {
+    log_regions_for(family).len()
+}
+
+/// Serialises LibOS init arguments little-endian, 32 bytes each (`sizeof(LibosMemoryRegionInitArgument)`).
+/// Returns the number of bytes written, or `None` if `out` is too small.
+pub fn encode_libos_init_args(
+    args: &[LibosMemoryRegionInitArgument],
+    out: &mut [u8],
+) -> Option<usize> {
+    let total = args.len() * 32;
+    if out.len() < total {
+        return None;
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let o = &mut out[i * 32..(i + 1) * 32];
+        o[0..8].copy_from_slice(&a.id8.to_le_bytes());
+        o[8..16].copy_from_slice(&a.pa.to_le_bytes());
+        o[16..24].copy_from_slice(&a.size.to_le_bytes());
+        o[24] = a.kind;
+        o[25] = a.loc;
+        super::nomem::zero(&mut o[26..32]);
+        i += 1;
+    }
+    Some(total)
+}
+
 /// Initial content of a log buffer (`_setupLogBufferBaremetal`): zeroed except that the u64 at
 /// byte 8 holds the buffer's own bus address, which is also what the init argument reports.
 pub fn init_log_buffer(buf: &mut [u8], bus_addr: u64) {
-    buf.fill(0);
+    super::nomem::zero(buf);
     if buf.len() >= 16 {
         buf[8..16].copy_from_slice(&bus_addr.to_le_bytes());
     }
@@ -417,15 +466,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(n, 8);
-        let mut bytes = std::vec::Vec::new();
-        for a in &out[..n] {
-            bytes.extend_from_slice(&a.id8.to_le_bytes());
-            bytes.extend_from_slice(&a.pa.to_le_bytes());
-            bytes.extend_from_slice(&a.size.to_le_bytes());
-            bytes.push(a.kind);
-            bytes.push(a.loc);
-            bytes.extend_from_slice(&[0u8; 6]);
+        let mut bytes = std::vec![0u8; n * 32];
+        assert_eq!(encode_libos_init_args(&out[..n], &mut bytes), Some(n * 32));
+        assert!(encode_libos_init_args(&out[..n], &mut bytes[..n * 32 - 1]).is_none());
+        assert_eq!(hex(&bytes), GOLDEN_LIBOS3_HEX);
+    }
+
+    #[test]
+    fn write_libos_region_reproduces_the_golden_array() {
+        let mut bytes = std::vec![0xEEu8; 8 * 32];
+        let regions = log_regions_for(GspFirmwareChipFamily::Ad10x);
+        for (i, r) in regions.iter().enumerate() {
+            write_libos_region(
+                &mut bytes[i * 32..],
+                r.id,
+                0x1000_0000 * (i as u64 + 1),
+                r.bytes as u64,
+                LibosMemoryRegionKind::Contiguous,
+                LibosMemoryRegionLoc::Sysmem,
+            );
         }
+        let at = rmargs_index(GspFirmwareChipFamily::Ad10x);
+        write_libos_region(
+            &mut bytes[at * 32..],
+            b"RMARGS",
+            0x2000_0000,
+            GSP_ARGUMENTS_CACHED_BYTES as u64,
+            LibosMemoryRegionKind::Contiguous,
+            LibosMemoryRegionLoc::Sysmem,
+        );
         assert_eq!(hex(&bytes), GOLDEN_LIBOS3_HEX);
     }
 

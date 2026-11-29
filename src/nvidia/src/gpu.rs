@@ -87,6 +87,7 @@ pub mod mc_reset;
 pub mod memsys_zbc;
 pub mod msix;
 pub mod multi_gpu;
+pub mod nomem;
 pub mod nvdec_hs_inputs;
 pub mod nvdec_hs_run;
 pub mod nvlink;

@@ -28,8 +28,16 @@ use nv_rs_core::{
     dma::{Backend, Backing, DeviceMapping},
     gpu::{
         chip_arch::{ArchFamily, BootId},
-        gsp_boot::{GspFirmwareChipFamily, GspFwWprMeta},
+        gsp_boot::{
+            GspFirmwareChipFamily, GspFwWprMeta, GspRadix3Layout, LibosMemoryRegionKind,
+            LibosMemoryRegionLoc,
+        },
         gsp_image,
+        nomem,
+        gsp_init_args::{
+            init_log_buffer, log_regions_for, rmargs_index, write_libos_region, GspArgumentsCached,
+            SharedQueueLayout, GSP_ARGUMENTS_CACHED_BYTES,
+        },
         gsp_rpc::{
             event, func, ContinuationAssembler, DupObjectPayload, FreePayload, GspAbiVersion,
             GspPostNocatRecord, MapMemoryDmaPayload, RmAllocHeader, RmControlHeader,
@@ -64,6 +72,8 @@ const NOTE_GSP_FAMILY: u32 = 0x4753_0002;
 const NOTE_GSP_FW_STATUS: u32 = 0x4753_0003;
 const NOTE_GSP_SEQ_CMDS: u32 = 0x4753_0004;
 const NOTE_GSP_UNLOAD: u32 = 0x4753_0005;
+/// Boot memory prepared: `(radix3 data chunks << 16) | radix3 page-table bytes / 4096`.
+const NOTE_GSP_BOOTMEM: u32 = 0x4753_0006;
 
 static mut GSP_ABI: GspAbiVersion = DEFAULT_GSP_ABI;
 
@@ -255,6 +265,334 @@ impl DmaBuffer {
         let _ = dma.unmap(&self.backing, &self.mapping);
         let _ = dma.release(&self.backing);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Boot memory: everything the GSP is pointed at before it starts (open-gpu-kernel-modules
+// 620.73.04 `kgspCreateRadix3`, `GspMsgQueuesInit`, `kgspPopulateGspRmInitArgs`,
+// `kgspSetupLibosInitArgs`, `_kgspCreateSignatureMemdesc`).
+// ---------------------------------------------------------------------------------------------
+
+const BM_QUEUE: usize = 0;
+const BM_ARGS: usize = 1;
+const BM_LIBOS_ARGS: usize = 2;
+const BM_RADIX_PT: usize = 3;
+const BM_SIGNATURE: usize = 4;
+const BM_CRASH: usize = 5;
+const BM_BOOTLOADER: usize = 6;
+const BM_LOGS: usize = 7;
+const BM_MAX_LOGS: usize = 7;
+const BM_CHUNKS: usize = BM_LOGS + BM_MAX_LOGS;
+/// The image is split into 2 MiB coherent allocations (page-table entries map each 4 KiB page),
+/// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB.
+const BM_MAX_CHUNKS: usize = 48;
+const BM_COUNT: usize = BM_CHUNKS + BM_MAX_CHUNKS;
+const RADIX_PAGES_PER_CHUNK: u64 = 512;
+const RADIX_CHUNK_BYTES: u64 = RADIX_PAGES_PER_CHUNK * 0x1000;
+const CRASH_REPORT_BYTES: u64 = 0x1000;
+/// TODO(step 3): the GSP bootloader/Booter ucode from `ucodes_*.bin` is not loaded yet; this
+/// zeroed buffer only keeps `GspFwWprMeta` pointing at memory that is not aliased to a queue.
+const BOOTLOADER_PLACEHOLDER_BYTES: u64 = 0x1_0000;
+static ZERO_PAGE: [u8; 0x1000] = [0; 0x1000];
+
+/// Plain-old-data (all-zero means unused) so a zeroed heap block is a valid empty table.
+#[derive(Clone, Copy)]
+struct BootBuf {
+    used: bool,
+    backing: Backing,
+    mapping: DeviceMapping,
+}
+
+struct BootMem {
+    bufs: [BootBuf; BM_COUNT],
+}
+
+impl BootMem {
+    fn alloc_at(&mut self, dma: &mut LinuxDma, idx: usize, bytes: u64) -> Result<u64, i32> {
+        let b = DmaBuffer::allocate(dma, bytes)?;
+        let address = b.mapping.address;
+        self.bufs[idx] = BootBuf {
+            used: true,
+            backing: b.backing,
+            mapping: b.mapping,
+        };
+        Ok(address)
+    }
+
+    fn addr(&self, idx: usize) -> u64 {
+        self.bufs[idx].mapping.address
+    }
+
+    /// # Safety
+    /// The GSP is not running, so nothing else reads or writes the buffer.
+    unsafe fn write(
+        &self,
+        dma: &mut LinuxDma,
+        idx: usize,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), i32> {
+        if !self.bufs[idx].used {
+            return Err(-22);
+        }
+        dma.write_backing(&self.bufs[idx].backing, offset, data)
+            .map_err(|e| e.0)
+    }
+
+    fn flush_all(&self, dma: &mut LinuxDma) {
+        for b in self.bufs.iter().filter(|b| b.used) {
+            let _ = dma.flush_backing(&b.backing);
+        }
+    }
+
+    #[inline(never)]
+    fn release_all(&mut self, dma: &mut LinuxDma) {
+        for b in self.bufs.iter_mut() {
+            if b.used {
+                DmaBuffer {
+                    backing: b.backing,
+                    mapping: b.mapping,
+                }
+                .release(dma);
+                b.used = false;
+            }
+        }
+    }
+}
+
+/// Heap block holding a [`BootMem`] (too large for the 1 KiB kernel stack budget).
+struct BootMemBox(NonNull<BootMem>);
+
+impl BootMemBox {
+    fn new() -> Result<Self, i32> {
+        let raw = unsafe { nv_rs_clock_store_alloc(mem::size_of::<BootMem>()) }.cast::<BootMem>();
+        NonNull::new(raw).map(Self).ok_or(-12)
+    }
+    fn get(&mut self) -> &mut BootMem {
+        unsafe { self.0.as_mut() }
+    }
+}
+
+impl Drop for BootMemBox {
+    fn drop(&mut self) {
+        let _ = unsafe { nv_rs_clock_store_free(self.0.as_ptr().cast()) };
+    }
+}
+
+/// Zeroed scratch heap block.
+struct HeapBytes {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+impl HeapBytes {
+    fn new(len: usize) -> Result<Self, i32> {
+        let raw = unsafe { nv_rs_clock_store_alloc(len) }.cast::<u8>();
+        NonNull::new(raw).map(|ptr| Self { ptr, len }).ok_or(-12)
+    }
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for HeapBytes {
+    fn drop(&mut self) {
+        let _ = unsafe { nv_rs_clock_store_free(self.ptr.as_ptr().cast()) };
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BootAddrs {
+    radix3_root: u64,
+    signature: u64,
+    libos_args: u64,
+    crash_report: u64,
+    bootloader: u64,
+    radix3_chunks: u32,
+    radix3_pt_pages: u32,
+}
+
+/// Locates the GSP-RM image and the chip's signature inside the firmware container and returns
+/// `(image_offset, image_len, signature_offset, signature_len)` relative to `fw_bytes`.
+#[inline(never)]
+fn locate_image_and_signature(
+    fw_bytes: &[u8],
+    boot_id: BootId,
+) -> Result<(usize, usize, usize, usize), i32> {
+    let profile = boot_id.profile().ok_or(-95)?;
+    let fw = gsp_image::GspFirmware::parse(fw_bytes).map_err(|_| -22)?;
+    let image = fw.fwimage().ok_or(-22)?;
+    let sig = fw.signature_for(&profile, false).ok_or(-22)?;
+    let base = fw_bytes.as_ptr() as usize;
+    Ok((
+        (image.as_ptr() as usize) - base,
+        image.len(),
+        (sig.as_ptr() as usize) - base,
+        sig.len(),
+    ))
+}
+
+/// `kgspCreateRadix3` for the GSP-RM image: tables in one allocation, image in 2 MiB chunks.
+/// Returns `(root bus address, chunk count, page-table pages)`.
+///
+/// # Safety
+/// The GSP is not running.
+#[inline(never)]
+unsafe fn build_radix3_memory(
+    dma: &mut LinuxDma,
+    bm: &mut BootMem,
+    image: &[u8],
+) -> Result<(u64, u32, u32), i32> {
+    let layout = GspRadix3Layout::compute(image.len() as u64).ok_or(-22)?;
+    let n_chunks = layout.num_pages.div_ceil(RADIX_PAGES_PER_CHUNK);
+    if n_chunks > BM_MAX_CHUNKS as u64 {
+        return Err(-27);
+    }
+    let pt_pages = layout.pt_bytes / 0x1000;
+    let root = bm.alloc_at(dma, BM_RADIX_PT, layout.pt_bytes)?;
+    let mut c = 0u64;
+    while c < n_chunks {
+        let pages = (layout.num_pages - c * RADIX_PAGES_PER_CHUNK).min(RADIX_PAGES_PER_CHUNK);
+        let idx = BM_CHUNKS + c as usize;
+        bm.alloc_at(dma, idx, pages * 0x1000)?;
+        let start = (c * RADIX_CHUNK_BYTES) as usize;
+        let end = (start + (pages * 0x1000) as usize).min(image.len());
+        bm.write(dma, idx, 0, &image[start..end])?;
+        let tail = (pages * 0x1000) as usize - (end - start);
+        if tail != 0 {
+            bm.write(dma, idx, (end - start) as u64, &ZERO_PAGE[..tail])?;
+        }
+        c += 1;
+    }
+    let mut tables = HeapBytes::new(layout.pt_bytes as usize)?;
+    {
+        let bufs = &bm.bufs;
+        layout.build_tables(tables.as_mut_slice(), |n| {
+            if n < pt_pages {
+                Some(root + n * 0x1000)
+            } else {
+                let d = n - pt_pages;
+                let chunk = (d / RADIX_PAGES_PER_CHUNK) as usize;
+                if chunk >= n_chunks as usize {
+                    return None;
+                }
+                Some(bufs[BM_CHUNKS + chunk].mapping.address + (d % RADIX_PAGES_PER_CHUNK) * 0x1000)
+            }
+        })
+        .map_err(|e| e.0 as i32)?;
+    }
+    bm.write(dma, BM_RADIX_PT, 0, tables.as_mut_slice())?;
+    Ok((root, n_chunks as u32, pt_pages as u32))
+}
+
+/// Shared RPC queue memory, `GSP_ARGUMENTS_CACHED`, log buffers and LibOS init arguments.
+/// Returns the bus address of the LibOS init-argument array.
+///
+/// # Safety
+/// The GSP is not running.
+#[inline(never)]
+unsafe fn build_queue_args_and_logs(
+    dma: &mut LinuxDma,
+    ws: &mut GspWorkspace,
+    bm: &mut BootMem,
+    family: GspFirmwareChipFamily,
+) -> Result<u64, i32> {
+    let layout = SharedQueueLayout::default_silicon(false);
+    let pt_len = layout.page_table_bytes as usize;
+    if pt_len > ws.tx_payload.len() {
+        return Err(-22);
+    }
+    let queue = bm.alloc_at(dma, BM_QUEUE, layout.total_bytes())?;
+    let shared_pa = layout
+        .build_page_table(&mut ws.tx_payload[..pt_len], |i| Some(queue + i * 0x1000))
+        .ok_or(-22)?;
+    bm.write(dma, BM_QUEUE, 0, &ws.tx_payload[..pt_len])?;
+
+    let args_pa = bm.alloc_at(dma, BM_ARGS, 0x1000)?;
+    let args = GspArgumentsCached::normal_boot(layout.init_arguments(shared_pa), 0);
+    {
+        let raw = <&mut [u8; GSP_ARGUMENTS_CACHED_BYTES]>::try_from(
+            &mut ws.scratch[..GSP_ARGUMENTS_CACHED_BYTES],
+        )
+        .map_err(|_| -22)?;
+        args.write_le(raw);
+    }
+    bm.write(dma, BM_ARGS, 0, &ws.scratch[..GSP_ARGUMENTS_CACHED_BYTES])?;
+
+    // Log buffers; each entry of the LibOS init-argument array is written straight into the
+    // (zeroed) page-sized staging area as its buffer is allocated.
+    let regions = log_regions_for(family);
+    if regions.len() > BM_MAX_LOGS {
+        return Err(-22);
+    }
+    nomem::zero(&mut ws.tx_payload[..0x1000]);
+    let mut i = 0;
+    while i < regions.len() {
+        let pa = bm.alloc_at(dma, BM_LOGS + i, regions[i].bytes as u64)?;
+        nomem::zero(&mut ws.rx_payload[..16]);
+        init_log_buffer(&mut ws.rx_payload[..16], pa);
+        bm.write(dma, BM_LOGS + i, 0, &ws.rx_payload[..16])?;
+        write_libos_region(
+            &mut ws.tx_payload[i * 32..],
+            regions[i].id,
+            pa,
+            regions[i].bytes as u64,
+            LibosMemoryRegionKind::Contiguous,
+            LibosMemoryRegionLoc::Sysmem,
+        );
+        i += 1;
+    }
+    write_libos_region(
+        &mut ws.tx_payload[rmargs_index(family) * 32..],
+        b"RMARGS",
+        args_pa,
+        GSP_ARGUMENTS_CACHED_BYTES as u64,
+        LibosMemoryRegionKind::Contiguous,
+        LibosMemoryRegionLoc::Sysmem,
+    );
+    let libos_pa = bm.alloc_at(dma, BM_LIBOS_ARGS, 0x1000)?;
+    bm.write(
+        dma,
+        BM_LIBOS_ARGS,
+        0,
+        &ws.tx_payload[..(rmargs_index(family) + 1) * 32],
+    )?;
+    Ok(libos_pa)
+}
+
+/// Builds all memory the GSP boot refers to. On error the caller releases `bm` with
+/// [`BootMem::release_all`].
+///
+/// # Safety
+/// The GSP is not running.
+#[inline(never)]
+unsafe fn prepare_boot_memory(
+    dma: &mut LinuxDma,
+    ws: &mut GspWorkspace,
+    bm: &mut BootMem,
+    fw_bytes: &[u8],
+    boot_id: BootId,
+    family: GspFirmwareChipFamily,
+) -> Result<BootAddrs, i32> {
+    let (img_off, img_len, sig_off, sig_len) = locate_image_and_signature(fw_bytes, boot_id)?;
+    let (radix3_root, radix3_chunks, radix3_pt_pages) =
+        build_radix3_memory(dma, bm, &fw_bytes[img_off..img_off + img_len])?;
+
+    let signature = bm.alloc_at(dma, BM_SIGNATURE, (sig_len as u64).div_ceil(0x1000) * 0x1000)?;
+    bm.write(dma, BM_SIGNATURE, 0, &fw_bytes[sig_off..sig_off + sig_len])?;
+    let crash_report = bm.alloc_at(dma, BM_CRASH, CRASH_REPORT_BYTES)?;
+    let bootloader = bm.alloc_at(dma, BM_BOOTLOADER, BOOTLOADER_PLACEHOLDER_BYTES)?;
+    let libos_args = build_queue_args_and_logs(dma, ws, bm, family)?;
+    bm.flush_all(dma);
+    Ok(BootAddrs {
+        radix3_root,
+        signature,
+        libos_args,
+        crash_report,
+        bootloader,
+        radix3_chunks,
+        radix3_pt_pages,
+    })
 }
 
 struct KernelSequencerHost<'a> {
@@ -777,6 +1115,7 @@ struct LiveGspSession {
     wpr_dma: Option<DmaBuffer>,
     cmdq_dma: Option<DmaBuffer>,
     msgq_dma: Option<DmaBuffer>,
+    boot_mem: Option<BootMemBox>,
 }
 
 impl LiveGspSession {
@@ -792,6 +1131,7 @@ impl LiveGspSession {
             wpr_dma: None,
             cmdq_dma: None,
             msgq_dma: None,
+            boot_mem: None,
         }
     }
 
@@ -833,6 +1173,9 @@ impl LiveGspSession {
             unsafe { nv_rs_bringup_note(self.pci, NOTE_GSP_UNLOAD, note_val) };
         }
         if let Some(mut dma) = self.dma.take() {
+            if let Some(mut bm) = self.boot_mem.take() {
+                bm.get().release_all(&mut dma);
+            }
             if let Some(b) = self.msgq_dma.take() {
                 b.release(&mut dma);
             }
@@ -899,6 +1242,7 @@ impl GspSessionPool {
         wpr_dma: DmaBuffer,
         cmdq_dma: DmaBuffer,
         msgq_dma: DmaBuffer,
+        boot_mem: BootMemBox,
     ) -> Result<(), i32> {
         if let Some(existing) = self
             .sessions
@@ -920,6 +1264,7 @@ impl GspSessionPool {
         slot.wpr_dma = Some(wpr_dma);
         slot.cmdq_dma = Some(cmdq_dma);
         slot.msgq_dma = Some(msgq_dma);
+        slot.boot_mem = Some(boot_mem);
         Ok(())
     }
 }
@@ -1212,6 +1557,47 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
         }
     };
 
+    // Everything the GSP will be pointed at: radix3 image tables, signature, shared queue,
+    // arguments, logs and LibOS init args (process context, before registers are locked).
+    let mut boot_mem = match BootMemBox::new() {
+        Ok(b) => b,
+        Err(e) => {
+            msgq_dma.release(&mut dma);
+            cmdq_dma.release(&mut dma);
+            wpr_dma.release(&mut dma);
+            let _ = dma.close_in_place();
+            return Err(e);
+        }
+    };
+    let addrs = match unsafe {
+        prepare_boot_memory(
+            &mut dma,
+            ws.as_mut(),
+            boot_mem.get(),
+            loaded.bytes(),
+            boot_id,
+            fw_family,
+        )
+    } {
+        Ok(a) => a,
+        Err(e) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GSP_BOOTMEM, 0x8000_0000 | (e as u32 & 0xffff)) };
+            boot_mem.get().release_all(&mut dma);
+            msgq_dma.release(&mut dma);
+            cmdq_dma.release(&mut dma);
+            wpr_dma.release(&mut dma);
+            let _ = dma.close_in_place();
+            return Err(e);
+        }
+    };
+    unsafe {
+        nv_rs_bringup_note(
+            pci,
+            NOTE_GSP_BOOTMEM,
+            (addrs.radix3_chunks << 16) | addrs.radix3_pt_pages,
+        )
+    };
+
     let outcome_res = (|| {
         let mut guard = unsafe { lease.lock_register_io() }?;
         if unsafe { nv_rs_unlock_ada_tensor() } {
@@ -1249,12 +1635,13 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             boot_id,
             fb_size,
             wpr_meta_dma: wpr_dma.mapping.address,
-            radix3_elf_dma: cmdq_dma.mapping.address,
-            bootloader_dma: cmdq_dma.mapping.address,
-            bootloader_size: 0x1_0000,
-            signature_dma: msgq_dma.mapping.address,
-            crash_report_dma: msgq_dma.mapping.address,
-            crash_report_size: 0x1000,
+            libos_args_dma: addrs.libos_args,
+            radix3_elf_dma: addrs.radix3_root,
+            bootloader_dma: addrs.bootloader,
+            bootloader_size: BOOTLOADER_PLACEHOLDER_BYTES,
+            signature_dma: addrs.signature,
+            crash_report_dma: addrs.crash_report,
+            crash_report_size: CRASH_REPORT_BYTES as u32,
             ring_pages: GSP_RING_PAGES,
             max_poll_iters: GSP_BOOT_POLL_ITERS,
             confidential_compute: false,
@@ -1312,6 +1699,7 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
                 wpr_dma,
                 cmdq_dma,
                 msgq_dma,
+                boot_mem,
             ) {
                 return Err(e);
             }
@@ -1354,6 +1742,7 @@ pub fn boot_gsp_rm(lease: &GpuLease, boot_id: BootId, level: u32) -> Result<(), 
             Ok(())
         }
         res => {
+            boot_mem.get().release_all(&mut dma);
             msgq_dma.release(&mut dma);
             cmdq_dma.release(&mut dma);
             wpr_dma.release(&mut dma);
