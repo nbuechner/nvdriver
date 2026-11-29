@@ -1,0 +1,6 @@
+[ 1174.586709] nvidia_rs: /dev/nvidia-rsctl protocol 2; GPU/CUDA unsupported
+[ 1184.000332] kauditd_printk_skb: 7 callbacks suppressed
+[ 1184.000336] audit: type=1400 audit(1795986459.662:548): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=70201 comm="fusermount3" capability=1  capname="dac_override"
+[ 1184.000342] audit: type=1400 audit(1795986459.662:549): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=70201 comm="fusermount3" capability=7  capname="setuid"
+[ 1184.000497] audit: type=1400 audit(1795986459.662:550): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=70206 comm="fusermount3" capability=7  capname="setuid"
+[ 1184.003650] audit: type=1400 audit(1795986459.666:551): apparmor="DENIED" operation="mount" class="mount" info="failed mntpnt match" error=-13 profile="fusermount3" name="/" pid=70207 comm="fusermount3" flags="rw, rprivate"

@@ -15,11 +15,13 @@ EXTRA=""
 [ -n "${FWSEC_STAGE:-}" ] && EXTRA="$EXTRA fwsec_stage=$FWSEC_STAGE"
 HUNG=0
 KEEP=0
+NOTBOUND=0
 LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }
 
 restore() {
-    if [ "$KEEP" = 1 ] && [ "${FLR_RECOVERY:-0}" = 1 ] && [ "$HUNG" != 1 ]; then
+    if [ "$KEEP" = 1 ] && [ "${FLR_RECOVERY:-0}" = 1 ] && [ "$HUNG" != 1 ] && [ "$NOTBOUND" != 1 ] &&
+        [ "$(basename "$(readlink /sys/bus/pci/devices/$PCI/driver 2>/dev/null)")" = nvidia_rs ]; then
         # gpu_unlock ends every boot with a PCI FLR on this card and the stock driver binds fine after it
         # (post_wpr2 down), so an FLR with no driver bound is the validated way back from "WPR2 left up".
         say "RECOVERY: WPR2 still up; unloading nvidia_rs and doing a PCI function reset (FLR) of $PCI"
@@ -64,8 +66,15 @@ done
 if [ -n "${users:-}" ]; then say "ABORT: still using /dev/nvidia*: $users"; exit 1; fi
 
 say "unloading stock stack"
+# gnome-shell can still be shutting down (and holding nvidia_drm) after `systemctl stop gdm` returns,
+# so retry each rmmod for up to 30 s, and abort (restoring everything) if it still fails.
 for m in nvidia_drm nvidia_modeset nvidia_uvm nvidia; do
-    timeout 60 rmmod "$m" 2>&1 | tee -a "$LOG" || { say "ABORT: rmmod $m failed"; exit 1; }
+    ok=0
+    for i in $(seq 1 30); do
+        if timeout 60 rmmod "$m" >>"$LOG" 2>&1; then ok=1; break; fi
+        sleep 1
+    done
+    if [ "$ok" != 1 ]; then say "ABORT: rmmod $m failed after 30 s; nothing was touched on the GPU"; exit 1; fi
 done
 lsmod | grep -E '^nvidia' | tee -a "$LOG"
 
@@ -77,6 +86,13 @@ say "insmod nvidia_rs pci_target=$PCI bringup=$BRINGUP $EXTRA (live dmesg: $KLOG
 timeout 180 insmod "$ROOT/kernel-open/nvidia_rs.ko" pci_target=$PCI bringup=$BRINGUP $EXTRA 2>&1 | tee -a "$LOG"
 say "insmod rc=${PIPESTATUS[0]}"
 sleep 5
+BOUND=$(basename "$(readlink /sys/bus/pci/devices/$PCI/driver 2>/dev/null)")
+if [ "$BOUND" != nvidia_rs ]; then
+    say "ABORT: $PCI is bound to '${BOUND:-nothing}', not nvidia_rs; no hardware experiment, no FLR"
+    NOTBOUND=1
+    FIRST_OPEN=0
+    FWSEC_STAGE=0
+fi
 if [ "$FIRST_OPEN" = 1 ]; then
     NODE=/dev/nvidia-rs-$PCI
     say "first open of $NODE"
