@@ -227,7 +227,7 @@ module_param_named(NVreg_ForceP2P, force_p2p, uint, 0444);
 static unsigned int gsp_abi = 620;
 module_param(gsp_abi, uint, 0444);
 MODULE_PARM_DESC(gsp_abi,
-                 "GSP-RM wire protocol ABI for Turing-Blackwell-Rubin (620=620.70.06 MCTP+NVDM default, 580=580.178.04)");
+                 "GSP-RM wire protocol ABI for Turing-Blackwell-Rubin (620=620.x MCTP+NVDM default, firmware nvidia/620.73.04 (620.70.06 also accepted); 580=580.178.04)");
 
 static DEFINE_MUTEX(nv_rs_sysmem_pool_lock);
 static LIST_HEAD(nv_rs_sysmem_pool);

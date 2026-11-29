@@ -9,8 +9,13 @@ use super::gsp_rpc::GspAbiVersion;
 
 /// Expected `.fwversion` string embedded in NVIDIA 580.178.04 GSP-RM ELF containers.
 pub const EXPECTED_FW_VERSION: &str = "580.178.04";
-/// Expected `.fwversion` string embedded in NVIDIA 620.70.06 GSP-RM ELF containers.
-pub const EXPECTED_FW_VERSION_620: &str = "620.70.06";
+/// Expected `.fwversion` string of the 620-branch GSP-RM ELF containers shipped with 620.73.04.
+pub const EXPECTED_FW_VERSION_620: &str = "620.73.04";
+
+/// Every `.fwversion` the boot path accepts. 620.70.06 and 620.73.04 are wire-identical for
+/// everything `tools/oracle_gsp_620.py` checks (19/19 against both header trees).
+pub const ACCEPTED_FW_VERSIONS: [&str; 3] =
+    [EXPECTED_FW_VERSION, "620.70.06", EXPECTED_FW_VERSION_620];
 
 /// Returns the expected `.fwversion` string for `abi`.
 pub const fn expected_fw_version(abi: GspAbiVersion) -> &'static str {
@@ -37,7 +42,7 @@ pub const fn firmware_filename_for_abi(
             | GspFirmwareChipFamily::Tu11x
             | GspFirmwareChipFamily::Ga100,
             GspAbiVersion::R620,
-        ) => Some("nvidia/620.70.06/gsp_tu10x.bin"),
+        ) => Some("nvidia/620.73.04/gsp_tu10x.bin"),
         (
             GspFirmwareChipFamily::Ga10x
             | GspFirmwareChipFamily::Ad10x
@@ -57,7 +62,7 @@ pub const fn firmware_filename_for_abi(
             | GspFirmwareChipFamily::Gb10y
             | GspFirmwareChipFamily::Gb20y,
             GspAbiVersion::R620,
-        ) => Some("nvidia/620.70.06/gsp_ga10x.bin"),
+        ) => Some("nvidia/620.73.04/gsp_ga10x.bin"),
         (GspFirmwareChipFamily::Null, _) => None,
     }
 }
@@ -79,7 +84,7 @@ pub const fn firmware_filename_cstr_for_abi(
             | GspFirmwareChipFamily::Tu11x
             | GspFirmwareChipFamily::Ga100,
             GspAbiVersion::R620,
-        ) => Some(b"nvidia/620.70.06/gsp_tu10x.bin\0"),
+        ) => Some(b"nvidia/620.73.04/gsp_tu10x.bin\0"),
         (
             GspFirmwareChipFamily::Ga10x
             | GspFirmwareChipFamily::Ad10x
@@ -99,7 +104,7 @@ pub const fn firmware_filename_cstr_for_abi(
             | GspFirmwareChipFamily::Gb10y
             | GspFirmwareChipFamily::Gb20y,
             GspAbiVersion::R620,
-        ) => Some(b"nvidia/620.70.06/gsp_ga10x.bin\0"),
+        ) => Some(b"nvidia/620.73.04/gsp_ga10x.bin\0"),
         (GspFirmwareChipFamily::Null, _) => None,
     }
 }
@@ -293,6 +298,11 @@ impl<'a> GspFirmware<'a> {
         bytes_eq(&raw[..end], expected.as_bytes())
     }
 
+    /// Validates that `.fwversion` matches any entry of `accepted`.
+    pub fn validate_any_version(&self, accepted: &[&str]) -> bool {
+        accepted.iter().any(|v| self.validate_version(v))
+    }
+
     /// Returns the per-chip signature section for `profile` (and optional Confidential Compute mode).
     pub fn signature_for(
         &self,
@@ -378,6 +388,28 @@ mod tests {
         push_shdr(&mut buf, 21, 1, off_sig, sig.len());
         push_shdr(&mut buf, 40, 3, off_str, shstrtab.len());
         buf
+    }
+
+    #[test]
+    fn accepts_620_73_04_firmware_and_uses_its_path() {
+        let mut elf = build_fake_gsp_elf();
+        let at = elf
+            .windows(10)
+            .position(|w| w == b"580.178.04")
+            .expect("version bytes present");
+        elf[at..at + 10].copy_from_slice(b"620.73.04\0");
+        let fw = GspFirmware::parse(&elf).expect("parse");
+        assert!(fw.validate_any_version(&ACCEPTED_FW_VERSIONS));
+        assert!(fw.validate_version(expected_fw_version(GspAbiVersion::R620)));
+        assert!(!fw.validate_version(EXPECTED_FW_VERSION));
+        assert_eq!(
+            firmware_filename_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R620),
+            Some("nvidia/620.73.04/gsp_ga10x.bin")
+        );
+        assert_eq!(
+            firmware_filename_cstr_for_abi(GspFirmwareChipFamily::Ad10x, GspAbiVersion::R620),
+            Some(&b"nvidia/620.73.04/gsp_ga10x.bin\0"[..])
+        );
     }
 
     #[test]
