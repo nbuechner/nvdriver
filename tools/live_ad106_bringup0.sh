@@ -102,7 +102,7 @@ if [ "$FIRST_OPEN" = 1 ]; then
     [ "$rc" = 124 ] && HUNG=1
     sleep 3
 fi
-if [ "${FWSEC_STAGE:-0}" = 1 ] || [ "${FWSEC_STAGE:-0}" = 3 ]; then
+if [ "${FWSEC_STAGE:-0}" = 1 ] || [ "${FWSEC_STAGE:-0}" = 3 ] || [ "${FWSEC_STAGE:-0}" = 4 ]; then
     sleep 1
     up=$(dmesg | grep 'bringup note 4753000d' | tail -1 | awk '{print $NF}')
     say "stage A: WPR2_ADDR_HI after teardown = ${up:-none}"

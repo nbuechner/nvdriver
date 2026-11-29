@@ -177,6 +177,26 @@ impl TxQueue {
         })
     }
 
+    /// Takes over a queue whose header is already in shared memory (written before the GSP booted)
+    /// without touching memory or registers. The head register must still hold 0.
+    pub fn adopt(
+        size: u32,
+        msg_size: u32,
+        entry_align: u32,
+        reg_head: u32,
+        reg_tail: u32,
+    ) -> Result<Self, NvStatus> {
+        let hdr = TxHeader::create(size, msg_size, 2, entry_align).map_err(|_| ERR_STATE)?;
+        Ok(Self {
+            hdr,
+            reg_head,
+            reg_tail,
+            write_ptr: 0,
+            read_ptr: 0,
+            free: hdr.msg_count,
+        })
+    }
+
     pub fn header(&self) -> TxHeader {
         self.hdr
     }

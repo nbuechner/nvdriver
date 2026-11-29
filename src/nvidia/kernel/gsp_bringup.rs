@@ -59,7 +59,12 @@ use nv_rs_core::{
             MSG_ELEM_HEADER_BYTES, MSG_ELEM_HDR_620_NO_ENC, MSG_PAGE_BYTES, RM_ALLOC_HEADER_BYTES,
             RM_CONTROL_HEADER_BYTES, RPC_HEADER_BYTES, UNLOADING_GUEST_DRIVER_V1_BYTES,
         },
-        gsp_msgq::{MsgqError, TxHeader, TX_HEADER_BYTES},
+        gsp_gmcapi::{
+            encode_system_info, finish_request, parse_message, SystemInfo, GMCAPI_CMD_GSP_INIT,
+            GMCAPI_HEADER_BYTES, PCI_CONFIG_MIRROR_BASE, PLATFORM_FLAGS_IS_PRIMARY,
+        },
+        gsp_msgq::{MsgqError, QueueMem, RxQueue, TxHeader, TxQueue, TX_HEADER_BYTES},
+        gsp_nvkv::Nvkv,
         gsp_sequencer::SequencerHost,
         gsp_transport::{self, GspBootConfig, RingIndices, PRIMARY_QUEUE_ID},
         vbios_fwsec::{parse_fwsec_from_rom, BASE_BIOS_MAX_SIZE},
@@ -116,6 +121,10 @@ const NOTE_GSP_OBS_STATQ: u32 = 0x4753_0068;
 /// Per log buffer (LOGINIT, LOGINTR, LOGRM, LOGMNOC, LOGDBG, LOGROOT, LOGRMON): non-zero dwords in the first 256 bytes.
 const NOTE_GSP_OBS_ALLLOGS: u32 = 0x4753_0080;
 const NOTE_GSP_OBS_STATQ_LINK: u32 = 0x4753_0070;
+/// Stage C handshake (`fwsec_stage=4`): 90 status-queue link (0 = linked, else the `msgqRxLink` code, or
+/// `0x7fffffff` on timeout), 91 request send result (0 ok), 92 response `(tries << 16) | command` or
+/// `0xffffffff` (none), 93 response status, 94 response data size, 95..98 first four response dwords.
+const NOTE_GSP_HS_LINK: u32 = 0x4753_0090;
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
 /// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
@@ -170,6 +179,7 @@ extern "C" {
     fn nv_rs_bringup_note(pci: *mut c_void, code: u32, value: u32);
     fn nv_rs_os_busy_us(microseconds: u32);
     fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
+    fn nv_rs_pci_bar0_info(pci: *mut c_void, mapped: *mut u64, physical: *mut u64, bytes: *mut u64) -> i32;
     fn nv_rs_pci_read32(pci: *mut c_void, offset: u64, value: *mut u32) -> i32;
     fn nv_rs_pci_write32(pci: *mut c_void, offset: u64, value: u32) -> i32;
     fn nv_rs_unlock_ada_tensor() -> bool;
@@ -1151,6 +1161,214 @@ unsafe fn observe_gsp(pci: *mut c_void, dma: &mut LinuxDma, bm: &BootMem) {
     }
 }
 
+/// `QueueMem` over a window of a boot-memory DMA buffer (the shared queue allocation).
+struct DmaQueueMem<'a> {
+    dma: &'a mut LinuxDma,
+    backing: Backing,
+    base: u64,
+}
+
+impl QueueMem for DmaQueueMem<'_> {
+    fn write(&mut self, offset: usize, data: &[u8]) -> Result<(), NvStatus> {
+        unsafe { self.dma.write_backing(&self.backing, self.base + offset as u64, data) }
+            .map_err(|_| nv_rs_core::gpu::gsp_msgq::ERR_STATE)?;
+        self.dma
+            .flush_backing(&self.backing)
+            .map_err(|_| nv_rs_core::gpu::gsp_msgq::ERR_STATE)
+    }
+    fn read(&mut self, offset: usize, out: &mut [u8]) -> Result<(), NvStatus> {
+        unsafe { self.dma.read_backing(&self.backing, self.base + offset as u64, out) }
+            .map_err(|_| nv_rs_core::gpu::gsp_msgq::ERR_STATE)
+    }
+}
+
+/// Gathers what `_kgspEncodeSystemInfo` needs from the PCI config mirror in BAR0 and the PCI owner.
+///
+/// # Safety
+/// `host` holds the GPU register lock.
+#[inline(never)]
+unsafe fn gather_system_info(
+    pci: *mut c_void,
+    host: &mut KernelSequencerHost<'_>,
+    out: &mut SystemInfo,
+) {
+    let mirror = PCI_CONFIG_MIRROR_BASE;
+    let rd = |h: &mut KernelSequencerHost<'_>, o: u32| h.read32(mirror + o).unwrap_or(0);
+    out.pci_device_id = rd(host, 0x00);
+    out.pci_revision_id = rd(host, 0x08) & 0xff;
+    out.pci_sub_device_id = rd(host, 0x2c);
+    let bar1 = u64::from(rd(host, 0x14) & !0xf) | (u64::from(rd(host, 0x18)) << 32);
+    let bar3 = u64::from(rd(host, 0x1c) & !0xf) | (u64::from(rd(host, 0x20)) << 32);
+    let (mut mapped, mut phys, mut bytes) = (0u64, 0u64, 0u64);
+    let _ = nv_rs_pci_bar0_info(pci, &mut mapped, &mut phys, &mut bytes);
+    out.gpu_phys_addr = phys;
+    out.gpu_phys_fb_addr = bar1;
+    out.gpu_phys_inst_addr = bar3;
+    out.domain_bus_device_func = u64::from(nv_rs_pci_gpu_id(pci));
+    out.host_page_size = 4096;
+    out.max_user_va = 0x7fff_ffff_f000;
+    out.platform_flags = PLATFORM_FLAGS_IS_PRIMARY;
+}
+
+/// Stage C (`fwsec_stage=4`): after the GSP started, link its status queue, send
+/// `GMCAPI_CMD_GSP_INIT` with the system information and wait for the response, posting each step.
+///
+/// # Safety
+/// `host` holds the GPU register lock; the GSP is running and uses the shared queue memory.
+#[inline(never)]
+unsafe fn run_handshake(
+    pci: *mut c_void,
+    host: &mut KernelSequencerHost<'_>,
+    dma: &mut LinuxDma,
+    bm: &BootMem,
+) {
+    const CMD_Q: u32 = 0x4_0000;
+    const STAT_Q: u32 = 0x8_0000;
+    const ELEM: u32 = 0x1000;
+    const CMDQ_OFF: u64 = SharedQueueLayout::default_silicon(false).command_queue_offset();
+    const STATQ_OFF: u64 = SharedQueueLayout::default_silicon(false).status_queue_offset();
+    // `gpuGetGspMsgQueueRegisters_TU102(queue 0)`: NV_PGSP_QUEUE_HEAD/TAIL(0), NV_PGSP_MSGQ_HEAD/TAIL(0).
+    const REG_CMDQ_HEAD: u32 = 0x0011_0c00;
+    const REG_CMDQ_TAIL: u32 = 0x0011_0c04;
+    const REG_MSGQ_HEAD: u32 = 0x0011_0c80;
+    const REG_MSGQ_TAIL: u32 = 0x0011_0c84;
+    const REQ_BYTES: usize = 0x2000;
+    const RESP_BYTES: usize = 0x10000;
+    let backing = bm.bufs[BM_QUEUE].backing;
+
+    let (Ok(mut req), Ok(mut resp)) = (HeapBytes::new(REQ_BYTES), HeapBytes::new(RESP_BYTES))
+    else {
+        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK, 0x8000_000c);
+        return;
+    };
+
+    // Link the status queue (the GSP creates its header when GSP-RM starts).
+    let mut rx = None;
+    let mut tries = 0u32;
+    while tries < 40 {
+        let mut smem = DmaQueueMem {
+            dma: &mut *dma,
+            backing,
+            base: STATQ_OFF,
+        };
+        if let Ok(q) = RxQueue::link(&mut smem, host, STAT_Q, ELEM, REG_MSGQ_HEAD, REG_MSGQ_TAIL) {
+            rx = Some(q);
+            break;
+        }
+        nv_rs_os_busy_us(100_000);
+        tries += 1;
+    }
+    let Some(mut rx) = rx else {
+        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK, 0x7fff_ffff);
+        return;
+    };
+    nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK, 0);
+
+    // Build and send the request.
+    let mut info = SystemInfo::default();
+    gather_system_info(pci, host, &mut info);
+    let frame = req.as_mut_slice();
+    nomem::zero(frame);
+    let base = MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES;
+    let words = {
+        let mut k = Nvkv::begin(&mut frame[base..]);
+        encode_system_info(&mut k, &info);
+        let over = k.overflowed();
+        let n = k.end();
+        if over {
+            0
+        } else {
+            n
+        }
+    };
+    if words == 0 {
+        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 1, 0x8000_0007);
+        return;
+    }
+    let total = match finish_request(frame, GMCAPI_CMD_GSP_INIT, 0, words as usize * 8, 48 * 1024) {
+        Ok(t) => t,
+        Err(_) => {
+            nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 1, 0x8000_0016);
+            return;
+        }
+    };
+    let mut tx = match TxQueue::adopt(CMD_Q, ELEM, 12, REG_CMDQ_HEAD, REG_CMDQ_TAIL) {
+        Ok(t) => t,
+        Err(_) => {
+            nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 1, 0x8000_0016);
+            return;
+        }
+    };
+    let sent = {
+        let mut cmem = DmaQueueMem {
+            dma: &mut *dma,
+            backing,
+            base: CMDQ_OFF,
+        };
+        tx.send(&mut cmem, host, &frame[..total])
+    };
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_HS_LINK + 1,
+        match sent {
+            Ok(()) => 0,
+            Err(e) => 0x8000_0000 | (e.0 & 0xffff),
+        },
+    );
+    if sent.is_err() {
+        return;
+    }
+
+    // Wait for the response.
+    let out = resp.as_mut_slice();
+    let mut waited = 0u32;
+    while waited < 100 {
+        let got = {
+            let mut smem = DmaQueueMem {
+                dma: &mut *dma,
+                backing,
+                base: STATQ_OFF,
+            };
+            rx.receive(&mut smem, host, out)
+        };
+        match got {
+            Ok(Some(_)) => {
+                match parse_message(out) {
+                    Ok(m) => {
+                        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 2, (waited << 16) | (m.command & 0xffff));
+                        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 3, m.status);
+                        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 4, m.size);
+                        let mut i = 0;
+                        while i < 4 && m.data_offset + i * 4 + 4 <= out.len() {
+                            nv_rs_bringup_note(
+                                pci,
+                                NOTE_GSP_HS_LINK + 5 + i as u32,
+                                rd_u32_le(out, m.data_offset + i * 4),
+                            );
+                            i += 1;
+                        }
+                    }
+                    Err(_) => {
+                        // Not GMCAPI: report the element header words to see what it was.
+                        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 2, 0xbad0_0000 | rd_u32_le(out, 12) >> 24);
+                        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 3, rd_u32_le(out, 24));
+                        nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 4, rd_u32_le(out, 28));
+                    }
+                }
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 2, 0xe000_0000 | (e.0 & 0xffff));
+                return;
+            }
+        }
+        nv_rs_os_busy_us(100_000);
+        waited += 1;
+    }
+    nv_rs_bringup_note(pci, NOTE_GSP_HS_LINK + 2, 0xffff_ffff);
+}
+
 /// Stage B (`fwsec_stage=3`): the real normal-boot front half (`bootstrap_normal`: FWSEC-FRTS, reset
 /// into RISC-V, LibOS args, Booter Load, FALCON_OS, RISC-V check), a state snapshot, then the reference
 /// teardown. No RPCs are exchanged, so the GSP-RM it starts has nothing to talk to; the teardown resets
@@ -1194,6 +1412,9 @@ unsafe fn run_stage_b(
             Err(e) => bootstrap_error_code(e),
         },
     );
+    if r.is_ok() && nv_rs_fwsec_stage() == 4 {
+        run_handshake(pci, host, dma, bm);
+    }
     if r.is_ok() {
         observe_gsp(pci, dma, bm);
     }
@@ -1313,7 +1534,7 @@ unsafe fn fwsec_and_booters(
         // Stage A requested but not everything is prepared: refuse, touching nothing.
         return Err(-22);
     }
-    if nv_rs_fwsec_stage() == 3 {
+    if nv_rs_fwsec_stage() == 3 || nv_rs_fwsec_stage() == 4 {
         if fwsec.is_ok() && booters_ok && family == GspFirmwareChipFamily::Ad10x {
             return run_stage_b(pci, &mut host, dma, bm, frts_offset, wpr_meta_pa, chip_id0);
         }

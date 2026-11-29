@@ -412,3 +412,20 @@ Reading `kgspSendInitRpcs_IMPL`, `_kgspPrepareSystemInfo` and `_kgspEncodeSystem
 - Still to do: the `NVGMC_SI_*` key IDs and the ~40 system-info emissions, GMCAPI header + command table ids over the
   new `TxQueue`/`RxQueue`, NVKV decode of the static info, then the rest of RM init (also not the old RPC set) and the
   unload path. This is a multi-session port, not a quick patch.
+
+## Stage C (`fwsec_stage=4`): the GMCAPI_CMD_GSP_INIT handshake (implemented, not yet run)
+
+- `gsp_gmcapi.rs`: `GMCAPI_HEADER` (40 bytes) + MCTP/NVDM element (type 0x26) request framing exactly as
+  `GspMsgQueueSendCommand`/`gpuSendGmcRpc_KERNEL` build it, response parsing, `GMCAPI_CMD_GSP_INIT` =
+  `GMCAPI_ID(GSP_MGMT, 1)` = `0x10001`, and `encode_system_info`: the `_kgspEncodeSystemInfo` subset this driver can
+  supply (PCI ids from the BAR0 PCI-config mirror at 0x88000, BAR0/BAR1/BAR3 physical addresses, domain/bus/device,
+  x86_64/Unix host, page size, max user VA, default timeouts, PCIe/platform flags with IS_PRIMARY, driver name
+  "NVRM", version "620.73.04", changelist 39357056, unstable-interface opt-in). ACPI, chipset/FHB bus info, VF data,
+  console size and registry keys are not sent yet.
+- Kernel: after Booter Load and the RISC-V check, stage 4 links the status queue (`RxQueue::link`, retried up to
+  4 s), sends the request through `TxQueue` (register map verified against `gpuGetGspMsgQueueRegisters_TU102`:
+  head/tail 0x110c00/0x110c04, msgq head/tail 0x110c80/0x110c84) and waits up to 10 s for the response, posting
+  notes 47530090..98 (link, send result, response command/status/size/first dwords, or `ffffffff` for none).
+  A response of any kind, even an error status, proves GSP-RM is alive and reading the command queue.
+- Then the usual observation and teardown run (the unload still lacks the proper GMCAPI/RPC shutdown, so WPR2 stays up
+  and the FLR recovery is needed).

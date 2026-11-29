@@ -126,7 +126,7 @@ bool nv_rs_unlock_ada_tensor(void) { return unlock_ada_tensor; }
  * emergency reboot path ready (see AGENTS.md). Requires bringup >= 1 and the boot-ucode container. */
 static unsigned int fwsec_stage;
 module_param(fwsec_stage, uint, 0444);
-MODULE_PARM_DESC(fwsec_stage, "Ada bring-up experiment: 1 = DANGEROUS, run FWSEC-FRTS then Booter Unload teardown on first open; 2 = read-only probe of the stage-A preconditions, writes nothing; 3 = DANGEROUS stage B, FWSEC-FRTS + Booter Load + RISC-V start, then the Booter Unload teardown (default: 0 = off)");
+MODULE_PARM_DESC(fwsec_stage, "Ada bring-up experiment: 1 = DANGEROUS, run FWSEC-FRTS then Booter Unload teardown on first open; 2 = read-only probe of the stage-A preconditions, writes nothing; 3 = DANGEROUS stage B, FWSEC-FRTS + Booter Load + RISC-V start, then the Booter Unload teardown; 4 = stage B plus the GMCAPI_CMD_GSP_INIT handshake (default: 0 = off)");
 unsigned int nv_rs_fwsec_stage(void) { return fwsec_stage; }
 void nv_rs_ada_tensor_unlock_log(u32 gpu_id, u8 status, u32 plm, u32 ss0, u32 ss1)
 {
