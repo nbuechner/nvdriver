@@ -485,3 +485,21 @@ mailbox0, last mailbox1), which shows whether anything on the GSP side moves.
 - Still open: the GSP does not run observably. Next diagnostic: `WPR2_LO` after the boot attempt (note 47530042). If Booter
   Load really created the full WPR2 it must read 0x03f3f000 (stock); if it still holds the FRTS-only value, Booter
   rejected something silently and the GSP never started even though SEC2 reports mailbox 0.
+
+## Stage C run 3: Booter Load fully succeeded (WPR2 identical to the stock driver's), GSP still silent
+
+- `47530042 = 0x03f3f000`: after Booter Load, `WPR2_ADDR_LO` equals the stock driver's value on this card (FRTS-only
+  was 0x03ffa000..). So Booter validated our WPR metadata, created the full WPR2 and ran to a clean mailbox 0; WPR2 HI
+  `0x03ffae00` also matches. Heap fix confirmed on hardware.
+- Therefore SEC2/Booter and the WPR metadata are no longer suspects. What remains is after Booter: `GspRmBoot` on the GSP RISC-V
+  (ACTIVE, no priv errors, mailboxes 0) must read the radix3 image + signature from sysmem through the GSP's own DMA,
+  verify and start GSP-RM, which must then write its logs and the status-queue header to sysmem. Nothing arrives in sysmem.
+- Candidate causes left: (1) GSP-side DMA to sysmem is not working (GSP FBIF aperture/coherence setup, or the GSP's IOMMU
+  path: same device, but unlike SEC2/FWSEC the GSP DMA is initiated by GspRmBoot itself), (2) radix3 table/ELF/signature
+  content (`kgspCreateRadix3` layout, signature section choice for AD10x) that Booter does not check but GspRmBoot does,
+  (3) something GSP-RM waits for in the LibOS init args (`GSP_ARGUMENTS_CACHED`, `RMARGS`, log region list) that differs from
+  620.73.04, (4) a required host action before GSP-RM starts that the open-source flow performs and this one does not.
+- Not host-observable any further: with the RISC-V core running, the falcon block is locked and there is no PC/trace
+  visibility. The next steps are an offline field-by-field audit of the LibOS init args, GSP_ARGUMENTS_CACHED and the
+  radix3 tables against 620.73.04 (we have oracles for the first two against 620.70.06 headers, not 620.73.04), then
+  tests with deliberately different variants to see whether any gets a reaction.
