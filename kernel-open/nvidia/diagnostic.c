@@ -183,7 +183,6 @@ static const struct file_operations nv_rs_operations = {
 #ifdef CONFIG_COMPAT
     .compat_ioctl = nv_rs_compat_ioctl,
 #endif
-    .llseek = no_llseek,
 };
 static struct miscdevice nv_rs_control = {
     .minor = MISC_DYNAMIC_MINOR, .name = "nvidia-rsctl",

@@ -38,7 +38,7 @@ static enum hrtimer_restart fire(struct hrtimer *timer)
 }
 static void fire_jiffy(struct timer_list *timer)
 {
-    struct nv_rs_nano_timer *owner=from_timer(owner,timer,jiffy_timer);
+    struct nv_rs_nano_timer *owner=timer_container_of(owner,timer,jiffy_timer);
     owner->callback(owner->payload);
 }
 static int create(nv_rs_nano_callback callback,void *payload,
@@ -56,7 +56,7 @@ static int create(nv_rs_nano_callback callback,void *payload,
     owner->callback=callback;owner->payload=payload;
     owner->jiffy=jiffy;
     if(jiffy)timer_setup(&owner->jiffy_timer,fire_jiffy,0);
-    else {hrtimer_init(&owner->timer,CLOCK_MONOTONIC,HRTIMER_MODE_REL);owner->timer.function=fire;}
+    else {hrtimer_setup(&owner->timer,fire,CLOCK_MONOTONIC,HRTIMER_MODE_REL);}
     *out=owner;return 0;
 }
 int nv_rs_nano_create(nv_rs_nano_callback callback,void *payload,struct nv_rs_nano_timer **out)

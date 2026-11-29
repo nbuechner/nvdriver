@@ -74,7 +74,7 @@ static int nv_rs_irq_alloc_cold(struct nv_rs_irq *owner, unsigned int allowed,
             return result;
     }
     if (allowed & NV_RS_IRQ_INTX)
-        return pci_alloc_irq_vectors(owner->pdev, 1, 1, PCI_IRQ_LEGACY);
+        return pci_alloc_irq_vectors(owner->pdev, 1, 1, PCI_IRQ_INTX);
     return -EIO;
 }
 
@@ -110,7 +110,7 @@ static int nv_rs_irq_prepare_internal(struct nv_rs_pci *pci, unsigned int allowe
     }
     if (allowed & NV_RS_IRQ_MSIX) flags |= PCI_IRQ_MSIX;
     if (allowed & NV_RS_IRQ_MSI) flags |= PCI_IRQ_MSI;
-    if (allowed & NV_RS_IRQ_INTX) flags |= PCI_IRQ_LEGACY;
+    if (allowed & NV_RS_IRQ_INTX) flags |= PCI_IRQ_INTX;
     if (cold_pci)
         error = nv_rs_irq_alloc_cold(owner, allowed, max_vectors);
     else
