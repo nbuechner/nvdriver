@@ -13,13 +13,31 @@ EXTRA=""
 [ "$UNLOCK_CHECK" = 1 ] && EXTRA="unlock_ada_tensor=1"
 # FWSEC_STAGE: 2 = read-only probe; 1 = DANGEROUS stage A (FWSEC-FRTS + Booter Unload); 3 = DANGEROUS stage B (+ Booter Load, RISC-V start).
 [ -n "${FWSEC_STAGE:-}" ] && EXTRA="$EXTRA fwsec_stage=$FWSEC_STAGE"
+TRACE=${TRACE:-0}   # 1: mmiotrace our own module (AGENTS.md: needs the user's explicit confirmation; granted for this run)
+TT=/sys/kernel/tracing
+TRACEFILE="$ROOT/reports/ours-boot-$(date -u +%Y%m%dT%H%M%SZ).mmiotrace"
 HUNG=0
 KEEP=0
 NOTBOUND=0
 LOG="$ROOT/reports/live-4060ti-$(date -u +%Y%m%dT%H%M%SZ).log"
 say() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "$LOG"; sync; }
 
+stop_trace() {
+    [ "$TRACE" = 1 ] || return 0
+    [ -n "${CATPID:-}" ] && { kill "$CATPID" 2>/dev/null; wait "$CATPID" 2>/dev/null; CATPID=; }
+    # mmiotrace holds every CPU but one offline while it is the current tracer: make sure it is really off.
+    for i in 1 2 3 4 5; do
+        echo nop > $TT/current_tracer 2>>"$LOG"
+        [ "$(cat $TT/current_tracer)" = nop ] && break
+        sleep 1
+    done
+    say "tracer $(cat $TT/current_tracer), CPUs online: $(cat /sys/devices/system/cpu/online), trace $TRACEFILE ($(stat -c %s "$TRACEFILE" 2>/dev/null) bytes)"
+    if [ "$(cat $TT/current_tracer)" != nop ]; then say "WARNING: mmiotrace still on; run: echo nop | sudo tee $TT/current_tracer"; fi
+    TRACE=0
+}
+
 restore() {
+    stop_trace
     if [ "$KEEP" = 1 ] && [ "${FLR_RECOVERY:-0}" = 1 ] && [ "$HUNG" != 1 ] && [ "$NOTBOUND" != 1 ] &&
         [ "$(basename "$(readlink /sys/bus/pci/devices/$PCI/driver 2>/dev/null)")" = nvidia_rs ]; then
         # gpu_unlock ends every boot with a PCI FLR on this card and the stock driver binds fine after it
@@ -78,6 +96,14 @@ for m in nvidia_drm nvidia_modeset nvidia_uvm nvidia; do
 done
 lsmod | grep -E '^nvidia' | tee -a "$LOG"
 
+if [ "$TRACE" = 1 ]; then
+    echo 65536 > $TT/buffer_size_kb
+    echo mmiotrace > $TT/current_tracer || { say "ABORT: cannot enable mmiotrace"; exit 1; }
+    cat $TT/trace_pipe > "$TRACEFILE" &
+    CATPID=$!
+    say "mmiotrace on, writing $TRACEFILE"
+    echo "MARK: insmod nvidia_rs" > $TT/trace_marker
+fi
 dmesg -C
 KLOG="${LOG%.log}.dmesg"
 dmesg -w > "$KLOG" 2>&1 &
@@ -108,6 +134,7 @@ if [ "${FWSEC_STAGE:-0}" = 1 ] || [ "${FWSEC_STAGE:-0}" = 3 ] || [ "${FWSEC_STAG
     say "stage A: WPR2_ADDR_HI after teardown = ${up:-none}"
     if [ -z "$up" ] || [ "$up" != 00000000 ]; then KEEP=1; fi
 fi
+stop_trace
 say "---- dmesg after load"
 dmesg | tee -a "$LOG"
 say "---- nodes / driver"

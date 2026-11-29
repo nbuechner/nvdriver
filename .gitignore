@@ -28,3 +28,4 @@ __pycache__/
 
 # Raw mmiotrace captures of the stock driver stay local
 reports/stock-boot-*.mmiotrace
+reports/ours-boot-*.mmiotrace

@@ -589,3 +589,20 @@ Stock sequence, compared with ours:
 - Every BAR0 write the stock driver makes before and during the GSP boot (6 outside the falcon blocks, all reproduced now;
   the falcon sequence matches by inspection) is now done by our stage B. What remains is a direct comparison of our own
   register sequence with the stock trace, and the contents of memory the GSP reads.
+
+## mmiotrace of our own module vs the stock trace (user-approved): lossy, no new difference found
+
+- `TRACE=1 tools/live_ad106_bringup0.sh` traces our module through stage C (8 MB, `reports/ours-boot-*.mmiotrace`, git-ignored);
+  tracer turned off again by the script, 24 CPUs online, clean FLR recovery, GSP still silent.
+- **mmiotrace is lossy here**: ~1% of records are truncated by the next record (`W 4 33R 4 3368.874981 ...`), and the
+  losses cluster in fast write bursts. Both traces lack the SEC2 start writes (`0x840100/0x840104`), our trace also lacks the
+  GSP reset/FBIF burst before FWSEC and the mailbox1 write that the stock trace shows. So "absent in the trace" proves nothing
+  and a direct diff of the two captures cannot show a missing write.
+- What can be compared reliably (records present in both): the FWSEC GSP sequence (DMA base writes, `0x111210/119c/1198/1180`,
+  `0x110104 <= 0`, `0x110100 <= 2`), the post-FWSEC GSP reset, `BCR 0x111668 <= 0x111`, `0x110040 <= libos args`,
+  `FALCON_OS 0x110080 <= 0`: identical to the stock trace. Ours additionally resets SEC2 and writes its FBIF/`0x840084`
+  before Booter (the reference's `kflcnReset(SEC2)` + `kgspExecuteHsFalcon`); the stock capture shows only the Booter DMA base
+  (`0x840110 <= 0xcf3b81`) and its transfer loop, but its SEC2 reset/start records may simply be among the lost ones.
+- Conclusion: register-level comparison has hit the limit of what mmiotrace can show. The remaining unknown is the content of
+  GSP-visible memory and anything the open driver does that is not an MMIO write (PCI config accesses, memory mappings/IOMMU
+  attributes, cache coherence of the DMA pages).
