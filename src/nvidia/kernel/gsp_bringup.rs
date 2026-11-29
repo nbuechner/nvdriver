@@ -48,6 +48,7 @@ use nv_rs_core::{
         nomem,
         gsp_init_args::{
             init_log_buffer, log_regions_for, rmargs_index, write_libos_region, GspArgumentsCached,
+            OOM_REPORT_BYTES, OOM_REPORT_ID, RM_STATE_MONITOR_BYTES,
             SharedQueueLayout, GSP_ARGUMENTS_CACHED_BYTES,
         },
         gsp_rpc::{
@@ -403,7 +404,11 @@ const BM_BOOTER_UNLOAD: usize = BM_BOOTER_LOAD + 1;
 /// The FB flush sysmem buffer (`pKernelMemorySystem->sysmemFlushBuffer`): one zeroed page whose address goes to
 /// `NV_PFB_NISO_FLUSH_SYSMEM_ADDR`. GSP-RM asserts it is non-zero (`kmemsysAssertSysmemFlushBufferValid`).
 const BM_FLUSH: usize = BM_BOOTER_UNLOAD + 1;
-const BM_CHUNKS: usize = BM_FLUSH + 1;
+/// `kgspAllocRmStateMonitorBuffer` (4 KiB, reported in `GSP_ARGUMENTS_CACHED`) and the 16 KiB OOM report buffer
+/// (a `OOMRPT` LibOS init argument after `RMARGS`); both always allocated by `kgspInitRm` / `kgspAllocBootArgsCommon`.
+const BM_RMSTATE: usize = BM_FLUSH + 1;
+const BM_OOM: usize = BM_RMSTATE + 1;
+const BM_CHUNKS: usize = BM_OOM + 1;
 /// The image is split into 2 MiB coherent allocations (page-table entries map each 4 KiB page),
 /// so no single allocation exceeds the kernel's maximum order. 48 chunks cover 96 MiB in total for
 /// the GSP-RM image and the `ucodes_*.bin` image (9 + 27 chunks for 620.73.04 Ada).
@@ -676,7 +681,17 @@ unsafe fn build_queue_args_and_logs(
     )?;
 
     let args_pa = bm.alloc_at(dma, BM_ARGS, 0x1000)?;
+    let rmstate_pa = bm.alloc_at(dma, BM_RMSTATE, RM_STATE_MONITOR_BYTES)?;
+    bm.write(dma, BM_RMSTATE, 0, &ZERO_PAGE)?;
+    let oom_pa = bm.alloc_at(dma, BM_OOM, OOM_REPORT_BYTES)?;
+    let mut z = 0u64;
+    while z < OOM_REPORT_BYTES {
+        bm.write(dma, BM_OOM, z, &ZERO_PAGE)?;
+        z += 0x1000;
+    }
     let mut args = GspArgumentsCached::normal_boot(layout.init_arguments(shared_pa), 0);
+    args.rm_state_monitor_pa = rmstate_pa;
+    args.rm_state_monitor_size = RM_STATE_MONITOR_BYTES;
     args.bindata_radix3 = bindata.0;
     args.bindata_size = bindata.1;
     {
@@ -719,12 +734,21 @@ unsafe fn build_queue_args_and_logs(
         LibosMemoryRegionKind::Contiguous,
         LibosMemoryRegionLoc::Sysmem,
     );
+    // `GSP_OOM_REPORT_INIT_ARG_ID` right after `RMARGS`.
+    write_libos_region(
+        &mut ws.tx_payload[(rmargs_index(family) + 1) * 32..],
+        OOM_REPORT_ID,
+        oom_pa,
+        OOM_REPORT_BYTES,
+        LibosMemoryRegionKind::Contiguous,
+        LibosMemoryRegionLoc::Sysmem,
+    );
     let libos_pa = bm.alloc_at(dma, BM_LIBOS_ARGS, 0x1000)?;
     bm.write(
         dma,
         BM_LIBOS_ARGS,
         0,
-        &ws.tx_payload[..(rmargs_index(family) + 1) * 32],
+        &ws.tx_payload[..(rmargs_index(family) + 2) * 32],
     )?;
     Ok(libos_pa)
 }

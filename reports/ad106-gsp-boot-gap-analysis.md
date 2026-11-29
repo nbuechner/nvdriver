@@ -557,3 +557,15 @@ Stock sequence, compared with ours:
   2. `0x88080 <= 0x293f` (twice): PCIe device control through the PCI config mirror (relaxed ordering, no-snoop, MPS 256,
      MRRS 512). Our run now reads and posts the current value (note 47530053) to see whether it matters.
   3. `0x9410/0x9400 <= unix time in ns`: PTIMER is set to the host time (and `NVGMC_SI_SYS_TIMER_OFFSET_NS`). Not done yet.
+
+## Stage C run 5 (flush buffer programmed): still silent; two more boot-memory items added
+
+- `47530043 = 0x00cf9620` (flush buffer page programmed), `47530053 = 0x293f` (PCIe device control already as the stock driver
+  writes it). Status queue still not linked, logs empty, mailboxes 0, WPR2_LO as stock. Clean FLR recovery.
+- The mmiotrace shows no register-level difference after FALCON_OS, so the remaining differences are in memory the GSP
+  reads. Two more things `kgspInitRm`/`kgspAllocBootArgsCommon` always provide that we did not:
+  1. the 4 KiB **RM state monitor buffer**, reported in `GSP_ARGUMENTS_CACHED.rmStateMonitorBufferArgs` (offset 136/144,
+     checked against the C header; golden regenerated from the oracle),
+  2. the 16 KiB **OOM report buffer**, listed as an `OOMRPT` LibOS init argument after `RMARGS`
+     (`_kgspAllocOomReportMemDesc`; allocation failure is non-fatal in the reference, success is the norm).
+  Both are now allocated (zeroed) and passed. Oracle: ARGS_RMSTATE and LIBOS3 (10 entries) match the C structs.

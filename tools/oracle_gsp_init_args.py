@@ -39,7 +39,9 @@ int main(void){
   hex("ARGS",&a,sizeof a);
   a.bindataArgs.radix3=0x180000000ULL; a.bindataArgs.size=56128512;
   hex("ARGS_BINDATA",&a,sizeof a);
-  LibosMemoryRegionInitArgument l[9]; memset(l,0,sizeof l);
+  a.rmStateMonitorBufferArgs.pa=0x40000000ULL; a.rmStateMonitorBufferArgs.size=4096;
+  hex("ARGS_RMSTATE",&a,sizeof a);
+  LibosMemoryRegionInitArgument l[10]; memset(l,0,sizeof l);
   const char*names[]={"LOGINIT","LOGINTR","LOGRM","LOGMNOC","LOGDBG","LOGROOT","LOGRMON","LOGKRNL"};
   NvU64 sizes[]={0x10000,0x10000,0x10000,0x10000,0x10000,0x1000,0x1000,0x10000};
   int idx;
@@ -47,6 +49,8 @@ int main(void){
     l[idx].id8=gen_id(names[idx]);l[idx].pa=0x10000000ULL*(idx+1);l[idx].size=sizes[idx];}
   l[idx].kind=LIBOS_MEMORY_REGION_CONTIGUOUS;l[idx].loc=LIBOS_MEMORY_REGION_LOC_SYSMEM;
   l[idx].id8=gen_id("RMARGS");l[idx].pa=0x20000000ULL;l[idx].size=sizeof a;idx++;
+  l[idx].kind=LIBOS_MEMORY_REGION_CONTIGUOUS;l[idx].loc=LIBOS_MEMORY_REGION_LOC_SYSMEM;
+  l[idx].id8=gen_id("OOMRPT");l[idx].pa=0x30000000ULL;l[idx].size=16384;idx++;
   hex("LIBOS3",l,idx*sizeof l[0]);
   return 0;}
 '''
@@ -66,13 +70,13 @@ def main():
         k, _, v = line.partition(" ")
         c[k] = v
     text = open(RS).read()
-    golden = {k: re.search(r'const GOLDEN_%s_HEX: &str =\s*"([0-9a-f]+)";' % k, text) for k in ("ARGS", "ARGS_BINDATA", "LIBOS3")}
+    golden = {k: re.search(r'const GOLDEN_%s_HEX: &str =\s*"([0-9a-f]+)";' % k, text) for k in ("ARGS", "ARGS_BINDATA", "ARGS_RMSTATE", "LIBOS3")}
     diffs = []
-    for k in ("ARGS", "ARGS_BINDATA", "LIBOS3"):
+    for k in ("ARGS", "ARGS_BINDATA", "ARGS_RMSTATE", "LIBOS3"):
         g = golden[k].group(1) if golden[k] else None
         if g != c[k]:
             diffs.append({"case": k, "rust_golden": g, "c": c[k]})
-    print(json.dumps({"name": "gsp_init_args_c_parity", "passed": not diffs, "checked": 3, "diffs": diffs}, indent=2))
+    print(json.dumps({"name": "gsp_init_args_c_parity", "passed": not diffs, "checked": 4, "diffs": diffs}, indent=2))
     sys.exit(1 if diffs else 0)
 
 main()

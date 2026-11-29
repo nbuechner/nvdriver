@@ -183,6 +183,9 @@ pub struct GspArgumentsCached {
     /// `bindataArgs` (`pExternalBindata` radix3 root + size); zero when no `ucodes_*.bin`.
     pub bindata_radix3: u64,
     pub bindata_size: u64,
+    /// `rmStateMonitorBufferArgs` (the 4 KiB RM state monitor page `kgspAllocRmStateMonitorBuffer` always allocates).
+    pub rm_state_monitor_pa: u64,
+    pub rm_state_monitor_size: u64,
 }
 
 impl GspArgumentsCached {
@@ -194,6 +197,8 @@ impl GspArgumentsCached {
             gpu_instance,
             bindata_radix3: 0,
             bindata_size: 0,
+            rm_state_monitor_pa: 0,
+            rm_state_monitor_size: 0,
         }
     }
 
@@ -207,6 +212,8 @@ impl GspArgumentsCached {
         super::nomem::copy(&mut out[16..16 + MQ_INIT_ARGS_BYTES], &mq);
         // srInitArguments at 80 (oldLevel/flags = 0 on a normal boot).
         out[100..104].copy_from_slice(&self.gpu_instance.to_le_bytes());
+        out[136..144].copy_from_slice(&self.rm_state_monitor_pa.to_le_bytes());
+        out[144..152].copy_from_slice(&self.rm_state_monitor_size.to_le_bytes());
         out[152..160].copy_from_slice(&self.bindata_radix3.to_le_bytes());
         out[160..168].copy_from_slice(&self.bindata_size.to_le_bytes());
     }
@@ -341,7 +348,7 @@ pub fn init_log_buffer(buf: &mut [u8], bus_addr: u64) {
 
 /// Maximum entries of the LibOS init-argument array: all logs, `RMARGS`, and the optional OOM
 /// report region (`LIBOS_MEMORY_REGION_INIT_ARGUMENTS_MAX` is 4 KiB / 32 B = 128 in the reference).
-pub const MAX_LIBOS_INIT_ARGS: usize = 9;
+pub const MAX_LIBOS_INIT_ARGS: usize = 10;
 
 /// `kgspSetupLibosInitArgs`: logs first (`LOGINIT` must be first), then `RMARGS`.
 /// `log_pa[i]` is the bus address of log region `i` of [`log_regions_for`]. Returns the number of
@@ -352,10 +359,12 @@ pub fn build_libos_init_args(
     log_pa: &[u64],
     logging_enabled: bool,
     rmargs_pa: u64,
+    oom_report: Option<(u64, u64)>,
     out: &mut [LibosMemoryRegionInitArgument],
 ) -> Option<usize> {
     let regions = log_regions_for(family);
-    if log_pa.len() < regions.len() || out.len() < regions.len() + 1 {
+    if log_pa.len() < regions.len() || out.len() < regions.len() + 1 + oom_report.is_some() as usize
+    {
         return None;
     }
     let mut idx = 0;
@@ -382,8 +391,27 @@ pub fn build_libos_init_args(
         loc: LibosMemoryRegionLoc::Sysmem as u8,
         reserved: [0; 6],
     };
-    Some(idx + 1)
+    idx += 1;
+    // `GSP_OOM_REPORT_INIT_ARG_ID`: the 16 KiB OOM report buffer, listed after `RMARGS` when it was allocated.
+    if let Some((pa, size)) = oom_report {
+        out[idx] = LibosMemoryRegionInitArgument {
+            id8: encode_libos_id8(OOM_REPORT_ID),
+            pa,
+            size,
+            kind: LibosMemoryRegionKind::Contiguous as u8,
+            loc: LibosMemoryRegionLoc::Sysmem as u8,
+            reserved: [0; 6],
+        };
+        idx += 1;
+    }
+    Some(idx)
 }
+
+/// `GSP_OOM_REPORT_INIT_ARG_ID` and `GSP_OOM_REPORT_BUFFER_SIZE` (`gsp_oom_report.h`).
+pub const OOM_REPORT_ID: &[u8] = b"OOMRPT";
+pub const OOM_REPORT_BYTES: u64 = 16 * 1024;
+/// `kgspAllocRmStateMonitorBuffer`: one page.
+pub const RM_STATE_MONITOR_BYTES: u64 = 0x1000;
 
 #[cfg(test)]
 mod tests {
@@ -395,9 +423,10 @@ mod tests {
     #[rustfmt::skip]
     const GOLDEN_ARGS_HEX: &str = "47535020c800000002000000000000000000000000000000000045230100000000100000000000000010040000000000180000000010000000000100040000000c000000c10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
     #[rustfmt::skip]
+    const GOLDEN_ARGS_RMSTATE_HEX: &str = "47535020c800000002000000000000000000000000000000000045230100000000100000000000000010040000000000180000000010000000000100040000000c000000c10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000010000000000000000000800100000000745803000000000000000000000000000000000000000000000000000000000000000000000000";
     const GOLDEN_ARGS_BINDATA_HEX: &str = "47535020c800000002000000000000000000000000000000000045230100000000100000000000000010040000000000180000000010000000000100040000000c000000c10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000800100000000745803000000000000000000000000000000000000000000000000000000000000000000000000";
     #[rustfmt::skip]
-    const GOLDEN_LIBOS3_HEX: &str = "54494e49474f4c0000000010000000000000010000000000010100000000000052544e49474f4c000000002000000000000001000000000001010000000000004d52474f4c000000000000300000000000000100000000000101000000000000434f4e4d474f4c00000000400000000000000100000000000101000000000000474244474f4c0000000000500000000000000100000000000101000000000000544f4f52474f4c000000006000000000001000000000000001010000000000004e4f4d52474f4c000000007000000000001000000000000001010000000000004c4e524b474f4c00000000800000000000000100000000000101000000000000534752414d5200000000002000000000c8000000000000000101000000000000";
+    const GOLDEN_LIBOS3_HEX: &str = "54494e49474f4c0000000010000000000000010000000000010100000000000052544e49474f4c000000002000000000000001000000000001010000000000004d52474f4c000000000000300000000000000100000000000101000000000000434f4e4d474f4c00000000400000000000000100000000000101000000000000474244474f4c0000000000500000000000000100000000000101000000000000544f4f52474f4c000000006000000000001000000000000001010000000000004e4f4d52474f4c000000007000000000001000000000000001010000000000004c4e524b474f4c00000000800000000000000100000000000101000000000000534752414d5200000000002000000000c80000000000000001010000000000005450524d4f4f0000000000300000000000400000000000000101000000000000";
 
     fn hex(bytes: &[u8]) -> std::string::String {
         use std::fmt::Write;
@@ -466,6 +495,19 @@ mod tests {
     }
 
     #[test]
+    fn rm_state_monitor_args_match_c_struct_bytes() {
+        let l = SharedQueueLayout::default_silicon(false);
+        let mut args = GspArgumentsCached::normal_boot(l.init_arguments(0x1_2345_0000), 0);
+        args.bindata_radix3 = 0x1_8000_0000;
+        args.bindata_size = 56_128_512;
+        args.rm_state_monitor_pa = 0x4000_0000;
+        args.rm_state_monitor_size = RM_STATE_MONITOR_BYTES;
+        let mut out = [0u8; GSP_ARGUMENTS_CACHED_BYTES];
+        args.write_le(&mut out);
+        assert_eq!(hex(&out), GOLDEN_ARGS_RMSTATE_HEX);
+    }
+
+    #[test]
     fn libos3_init_args_match_c_struct_bytes() {
         let pas: std::vec::Vec<u64> = (1..=8u64).map(|i| 0x1000_0000 * i).collect();
         let mut out = [LibosMemoryRegionInitArgument {
@@ -481,10 +523,11 @@ mod tests {
             &pas,
             true,
             0x2000_0000,
+            Some((0x3000_0000, 0x4000)),
             &mut out,
         )
         .unwrap();
-        assert_eq!(n, 9);
+        assert_eq!(n, 10);
         let mut bytes = std::vec![0u8; n * 32];
         assert_eq!(encode_libos_init_args(&out[..n], &mut bytes), Some(n * 32));
         assert!(encode_libos_init_args(&out[..n], &mut bytes[..n * 32 - 1]).is_none());
@@ -493,7 +536,7 @@ mod tests {
 
     #[test]
     fn write_libos_region_reproduces_the_golden_array() {
-        let mut bytes = std::vec![0xEEu8; 9 * 32];
+        let mut bytes = std::vec![0xEEu8; 10 * 32];
         let regions = log_regions_for(GspFirmwareChipFamily::Ad10x);
         for (i, r) in regions.iter().enumerate() {
             write_libos_region(
@@ -511,6 +554,14 @@ mod tests {
             b"RMARGS",
             0x2000_0000,
             GSP_ARGUMENTS_CACHED_BYTES as u64,
+            LibosMemoryRegionKind::Contiguous,
+            LibosMemoryRegionLoc::Sysmem,
+        );
+        write_libos_region(
+            &mut bytes[(at + 1) * 32..],
+            OOM_REPORT_ID,
+            0x3000_0000,
+            OOM_REPORT_BYTES,
             LibosMemoryRegionKind::Contiguous,
             LibosMemoryRegionLoc::Sysmem,
         );
@@ -537,6 +588,7 @@ mod tests {
             &[0x1000, 0x2000],
             false,
             0x3000,
+            None,
             &mut out,
         )
         .unwrap();
@@ -544,10 +596,15 @@ mod tests {
         assert_eq!(out[0].size, 0);
         assert_eq!(out[1].size, 0);
         assert_eq!(out[2].size, GSP_ARGUMENTS_CACHED_BYTES as u64);
-        assert!(
-            build_libos_init_args(GspFirmwareChipFamily::Tu10x, &[0x1000], true, 0, &mut out)
-                .is_none()
-        );
+        assert!(build_libos_init_args(
+            GspFirmwareChipFamily::Tu10x,
+            &[0x1000],
+            true,
+            0,
+            None,
+            &mut out
+        )
+        .is_none());
     }
 
     #[test]
