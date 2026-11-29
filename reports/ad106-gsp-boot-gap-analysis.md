@@ -1,0 +1,56 @@
+# AD106 (RTX 4060 Ti) GSP-RM boot: live result and gap analysis
+
+Host: kernel 7.3.6, GPU 0000:0b:00.0, firmware `/lib/firmware/nvidia/620.73.04/gsp_ga10x.bin`.
+Reference: NVIDIA/open-gpu-kernel-modules tag `620.73.04` (`kernel_gsp.c`,
+`arch/turing/kernel_gsp_tu102.c`, shared by GA10x/AD10x). Static comparison only; no REA of the
+closed driver was possible in this session.
+
+## Live result (bringup=1, first open)
+
+| Note | Value | Meaning |
+|---|---|---|
+| `47530002` | 5 | Ad10x firmware family selected |
+| `47530001` | 1 | stage 1 entered |
+| `47530003` | `0x0116e898` | firmware loaded, 18,278,552 bytes = file size |
+| `47530001` | 2 | `prepare_gsp_boot` OK, `GspFwWprMeta` written |
+| (none) | | stage 3 never reached: `open()` returned `ETIMEDOUT` |
+
+The stock driver rebound cleanly afterwards (`nvidia-smi` healthy); no oops, no hung tasks.
+
+## What changed to get this far
+
+`nvidia/620.73.04/` firmware path, `.fwversion` check accepting 620.73.04
+(it previously compared against 580.178.04 even under the 620 ABI). `tools/oracle_gsp_620.py`
+passes 19/19 against the 620.73.04 headers.
+
+## Why the boot times out (expected, not a tuning problem)
+
+Reference sequence (`kgspBootstrap_TU102`), and what `execute_gsp_boot` /
+`boot_gsp_rm` (`src/nvidia/kernel/gsp_bringup.rs`) do today:
+
+| Reference step | Repo |
+|---|---|
+| `kgspCreateRadix3`: copy GSP-RM image into sysmem, build 3-level radix tables | **missing** (layout size only; image never written to DMA) |
+| signature copied to sysmem | **missing** (`signature_dma` aliases the msgq buffer) |
+| `kvbiosExecuteFwsecFrts`: run VBIOS FWSEC on the GSP falcon to create WPR2/FRTS | **missing** |
+| `kflcnResetIntoRiscv` | **missing** |
+| `kgspProgramLibosBootArgsAddr` with a real `LibosMemoryRegionInitArgument` array | partial: address register is written but points at the WPR meta, not LibOS args |
+| `kgspExecuteBooterLoad`: SEC2 Booter ucode (`ucodes_ga10x.bin`) loads GSP-RM into WPR2 and starts RISC-V | **missing** (`ucodes_*.bin` is not read anywhere) |
+| write `NV_PFALCON_FALCON_OS`, check RISC-V active | written, never checked |
+| `kgspSendInitRpcs`: real `GSP_SET_SYSTEM_INFO` + `SET_REGISTRY` payloads over a shared message queue | 16/8 zero bytes; queue memory not handed to GSP |
+
+`radix3_elf_dma`, `bootloader_dma`, `signature_dma` and `crash_report_dma` in the kernel boot config
+all alias the cmdq/msgq buffers. The existing "Boot-to-CUDA" tests run against a mock BAR0 that
+answers the poll loop, so they cannot catch this. The GSP is never started, so the timeout is the
+correct outcome.
+
+## Work needed for a real Ada boot
+
+1. Radix3 build + image/signature copy into sysmem DMA.
+2. FWSEC-FRTS from the VBIOS (needs a VBIOS image reader and falcon DMA loader).
+3. SEC2 Booter Load from `ucodes_ga10x.bin` (bindata parsing, SEC2 falcon DMA load, mailbox args).
+4. LibOS init args, log buffers, shared message queue memory layout.
+5. Real system-info and registry RPC payloads.
+6. Only then, tune polling and handle crash/hang dumps.
+
+Each item should go through the AGENTS.md REA-first loop against the closed driver before more live attempts.
