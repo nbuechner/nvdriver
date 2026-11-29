@@ -318,3 +318,19 @@ The reference reads `NV_USABLE_FB_SIZE_IN_MB` (`NV_PGC6_AON_SECURE_SCRATCH_GROUP
 VGA workspace (`0x625f04 = 1`, not valid) and the MMU lock (`HI < LO`, not valid) on this card match the
 defaults already used (`top = fbSize - 1 MiB`), so no other input changes. The fix reads 0x1183a4 and posts it as
 note `47530040`. Not yet run on hardware.
+
+## Stage B, second run (correct FB size): Booter Load succeeds, GSP-RM starts
+
+- `47530040 = 0x3ffc` (16380 MiB). `47530030 = 0`: `bootstrap_normal` completed end to end on hardware:
+  FWSEC-FRTS (WPR2_HI = `0x03ffae00`, identical to the stock driver's own WPR2 on this card), reset into RISC-V,
+  LibOS args, **Booter Load (SEC2 mailbox0 = 0)**, FALCON_OS, and the "RISC-V active or suspended" check passed.
+  This confirms the wrong-FB-size diagnosis (previous run: Booter error 0x73).
+- GSP registers read `0xbadf57xx` (PRI fault) after the start, as before; the post-start snapshot of the GSP is not
+  informative, so liveness is judged by the RISC-V check only.
+- Teardown: the GSP was reset and Booter Unload ran but returned `mailbox0 = 0x88` and left WPR2 up
+  (`4753000c = 0x00020088`, `4753000d = 0x03ffae00`). The reference unloads only after GSP-RM has been told to
+  shut down (`UNLOADING_GUEST_DRIVER` RPC), which this stage deliberately skips since no queues are serviced yet.
+  The FLR recovery restored the stock driver and gdm; nvidia-smi healthy, no reboot.
+- Next: make the GSP-RM talk: status-queue link, `SET_SYSTEM_INFO`/`SET_REGISTRY` RPCs, wait for the init-done
+  message, then a clean unload RPC + Booter Unload. The existing `execute_gsp_boot` path is the place to hook
+  `bootstrap_normal`'s real sequence in.
