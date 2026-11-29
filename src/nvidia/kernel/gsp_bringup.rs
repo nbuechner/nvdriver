@@ -149,6 +149,7 @@ extern "C" {
     fn nv_rs_pci_write32(pci: *mut c_void, offset: u64, value: u32) -> i32;
     fn nv_rs_unlock_ada_tensor() -> bool;
     fn nv_rs_fwsec_stage() -> u32;
+    fn nv_rs_pci_bus_master(pci: *mut c_void, enabled: bool) -> i32;
     fn nv_rs_ada_tensor_unlock_log(gpu_id: u32, status: u8, plm: u32, ss0: u32, ss1: u32);
     fn nv_rs_dyn_bar1_p2p() -> bool;
     fn nv_rs_unpriv_profiling() -> bool;
@@ -2042,6 +2043,13 @@ pub fn boot_gsp_rm(
 
     let mut ws = HeapWorkspace::allocate()?;
     let mut dma = unsafe { LinuxDma::from_owned_pci(pci, 32) }.map_err(|e| e.0)?;
+    // Falcon DMA (FWSEC, Booter, the GSP itself) is a bus-master read/write by the GPU. After the previous
+    // driver unbound, bus mastering is off and the first falcon DMA read would hang. The V100 bring-up
+    // paths enable it too; the GSP path did not (a stage A run stalled on its first DMA block).
+    if unsafe { nv_rs_pci_bus_master(pci, true) } != 0 {
+        let _ = dma.close_in_place();
+        return Err(-19);
+    }
     let wpr_dma = DmaBuffer::allocate(&mut dma, GSP_WPR_META_DMA_BYTES)?;
     let cmdq_dma = match DmaBuffer::allocate(&mut dma, GSP_RING_BYTES as u64) {
         Ok(b) => b,
@@ -2269,6 +2277,7 @@ pub fn boot_gsp_rm(
         }
         res => {
             boot_mem.get().release_all(&mut dma);
+            let _ = unsafe { nv_rs_pci_bus_master(pci, false) };
             msgq_dma.release(&mut dma);
             cmdq_dma.release(&mut dma);
             wpr_dma.release(&mut dma);

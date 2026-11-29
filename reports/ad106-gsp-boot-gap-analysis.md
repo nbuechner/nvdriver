@@ -239,3 +239,17 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
 - Failures now also post a read-only snapshot (notes `47530017..1e`): DMATRFCMD, IRQSTAT, FBIF_CTL, TRANSCFG(0),
   DMACTL, CPUCTL, HWCFG2, and DMATRFCMD again 20 ms later (does the queue drain slowly?).
 - Not yet run on hardware with these two changes.
+
+## Stage A, third run: the 50 us polling was not the cause; PCI bus mastering was never enabled
+
+- With 50 us polling the run stalled identically (`47530016 = 0x08000085`, now after a real 4.2 s). The falcon
+  snapshot at the stall: DMATRFCMD `0x615` (FULL set, IDLE clear) and unchanged 20 ms later, IRQSTAT 0, FBIF_CTL
+  `0x90`, TRANSCFG(0) `0x115` (coherent sysmem, physical), CPUCTL `0x10` (halted, normal for GA102 GSP).
+- Re-reading the IOMMU faults: `0xc6120000` and `0x2b540000` are 128 KiB aligned, i.e. block 0 of the (17 page,
+  order-5) image buffer, not block 32. So the *first* DMA read never completed and the other 31 commands queued
+  behind it. Both faults appeared when the stock driver loaded afterwards, i.e. when something re-enabled bus
+  mastering and the long-pending read finally went out against a freed buffer.
+- Cause: `boot_gsp_rm` never enabled PCI bus mastering (the V100 paths call `nv_rs_pci_bus_master(pci, true)`;
+  `gpu_unlock` also manages that bit). After the previous driver unbound, `COMMAND.MASTER` is clear, so every
+  GPU-initiated DMA is blocked. Fix: enable it right after the DMA context is created, clear it on failure.
+- The 50 us polling step stays (it matches gpu_unlock and makes timeouts real time) but was not the fix.
