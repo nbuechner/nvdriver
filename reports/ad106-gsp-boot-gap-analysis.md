@@ -580,3 +580,12 @@ Stock sequence, compared with ours:
   c5 and c6 (the stock driver reload after the FLR took ~50 s instead of ~5 s). Turned off by hand
   (`echo nop > current_tracer`; 24 CPUs back). The script now waits for the reader, retries, verifies the tracer and
   prints the online CPUs, and warns loudly if mmiotrace is still on.
+
+## Stage C run 7 (PTIMER set to host time): still silent
+
+- `47530044 = 0x18eca33b` (PTIMER high word written; stock wrote `0x18eca219` ~2 minutes earlier, consistent), flush buffer
+  programmed, 10-entry LibOS args, RM state monitor buffer: status queue still not linked, logs empty, mailboxes 0. Clean
+  FLR recovery, 24 CPUs online, stock driver reload ~5 s again.
+- Every BAR0 write the stock driver makes before and during the GSP boot (6 outside the falcon blocks, all reproduced now;
+  the falcon sequence matches by inspection) is now done by our stage B. What remains is a direct comparison of our own
+  register sequence with the stock trace, and the contents of memory the GSP reads.
