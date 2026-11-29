@@ -334,11 +334,29 @@ pub fn run_launch<H: FalconHost>(
     mailbox1: Option<u32>,
     timeout_us: u32,
 ) -> Result<(), NvStatus> {
+    let mut done = 0u32;
+    run_launch_counted(h, g, e, image_pa, mailbox0, mailbox1, timeout_us, &mut done)
+}
+
+/// [`run_launch`] that counts the steps completed successfully in `done`, so a failure shows how far
+/// the plan got (index of the failing step = `done`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_launch_counted<H: FalconHost>(
+    h: &mut H,
+    g: &super::gsp_bindata::BootFromHs,
+    e: &HsEngine,
+    image_pa: u64,
+    mailbox0: Option<u32>,
+    mailbox1: Option<u32>,
+    timeout_us: u32,
+    done: &mut u32,
+) -> Result<(), NvStatus> {
     let mut failed: Option<NvStatus> = None;
     super::hs_falcon::launch_ops(g, e, image_pa, mailbox0, mailbox1, &mut |op| {
         if failed.is_none() {
-            if let Err(err) = exec_op(h, e, op, timeout_us) {
-                failed = Some(err);
+            match exec_op(h, e, op, timeout_us) {
+                Ok(()) => *done += 1,
+                Err(err) => failed = Some(err),
             }
         }
     })?;

@@ -11,7 +11,10 @@
 //! (Booter Load etc.) or reset the function (as `gpu_unlock` does with an FLR) afterwards.
 //! This module only sequences register accesses through [`FalconHost`]; it is not called from the
 //! driver's boot path.
-use super::falcon_prims::{reset, run_launch, wait_for_halt, FalconHost};
+use super::falcon_prims::{
+    pre_reset_wait, reset_hw, run_launch_counted, switch_to_falcon, wait_for_halt,
+    wait_reset_finished, FalconHost, REG_FALCON_RM,
+};
 use super::fwsec::{
     check_frts_result, FrtsFailure, PFB_PRI_MMU_WPR2_ADDR_HI, PFB_PRI_MMU_WPR2_ADDR_LO,
     VBIOS_SCRATCH_FRTS_ERR,
@@ -57,6 +60,16 @@ pub enum FwsecRunError {
     Frts(FrtsFailure),
 }
 
+/// Where [`run_fwsec_frts_traced`] got to (the phase being executed, or the one that failed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FwsecTrace {
+    /// 1 halt wait, 2 GFW/WPR2 reads, 3 pre-reset wait, 4 engine reset, 5 scrubbing wait,
+    /// 6 core switch, 7 `FALCON_RM`, 8 launch plan, 9 result checks.
+    pub phase: u32,
+    /// Launch-plan steps completed (phase 8); the failing step's index when it fails there.
+    pub ops_done: u32,
+}
+
 /// Runs FWSEC with the FRTS command already patched into the image at `image_pa`.
 ///
 /// Nothing is written to the device before the preconditions pass.
@@ -68,35 +81,70 @@ pub fn run_fwsec_frts<H: FalconHost>(
     chip_id0: u32,
     timeout_us: u32,
 ) -> Result<(), FwsecRunError> {
-    // GFW boot must be done: the GSP falcon halts, and the progress scratch says completed.
+    let mut trace = FwsecTrace::default();
+    run_fwsec_frts_traced(
+        h,
+        fwsec,
+        image_pa,
+        frts_offset,
+        chip_id0,
+        timeout_us,
+        &mut trace,
+    )
+}
+
+/// [`run_fwsec_frts`] that records its progress in `trace`. The reset is the steps of
+/// [`super::falcon_prims::reset`] done one at a time so a timeout names the step.
+#[allow(clippy::too_many_arguments)]
+pub fn run_fwsec_frts_traced<H: FalconHost>(
+    h: &mut H,
+    fwsec: &BootFromHs,
+    image_pa: u64,
+    frts_offset: u64,
+    chip_id0: u32,
+    timeout_us: u32,
+    trace: &mut FwsecTrace,
+) -> Result<(), FwsecRunError> {
+    let f = FwsecRunError::Falcon;
+    trace.phase = 1;
     wait_for_halt(h, &GSP, GFW_BOOT_COMPLETION_TIMEOUT_US).map_err(FwsecRunError::GfwDidNotHalt)?;
-    let plm = h.read32(REG_GFW_PLM).map_err(FwsecRunError::Falcon)?;
-    let gfw_boot = h.read32(REG_GFW_BOOT).map_err(FwsecRunError::Falcon)?;
+    trace.phase = 2;
+    let plm = h.read32(REG_GFW_PLM).map_err(f)?;
+    let gfw_boot = h.read32(REG_GFW_BOOT).map_err(f)?;
     if !gfw_boot_completed(plm, gfw_boot) {
         return Err(FwsecRunError::GfwNotCompleted { plm, gfw_boot });
     }
-    // WPR2 must not exist yet.
-    let hi = h
-        .read32(PFB_PRI_MMU_WPR2_ADDR_HI)
-        .map_err(FwsecRunError::Falcon)?;
+    let hi = h.read32(PFB_PRI_MMU_WPR2_ADDR_HI).map_err(f)?;
     if wpr2_up(hi) {
-        let lo = h
-            .read32(PFB_PRI_MMU_WPR2_ADDR_LO)
-            .map_err(FwsecRunError::Falcon)?;
+        let lo = h.read32(PFB_PRI_MMU_WPR2_ADDR_LO).map_err(f)?;
         return Err(FwsecRunError::Wpr2AlreadyUp { hi, lo });
     }
-    // `kflcnReset` then the launch (no mailboxes), then the checks.
-    reset(h, &GSP, chip_id0, timeout_us).map_err(FwsecRunError::Falcon)?;
-    run_launch(h, fwsec, &GSP, image_pa, None, None, timeout_us).map_err(FwsecRunError::Falcon)?;
-    let scratch = h
-        .read32(VBIOS_SCRATCH_FRTS_ERR)
-        .map_err(FwsecRunError::Falcon)?;
-    let hi = h
-        .read32(PFB_PRI_MMU_WPR2_ADDR_HI)
-        .map_err(FwsecRunError::Falcon)?;
-    let lo = h
-        .read32(PFB_PRI_MMU_WPR2_ADDR_LO)
-        .map_err(FwsecRunError::Falcon)?;
+    trace.phase = 3;
+    pre_reset_wait(h, &GSP).map_err(f)?;
+    trace.phase = 4;
+    reset_hw(h, &GSP).map_err(f)?;
+    trace.phase = 5;
+    wait_reset_finished(h, &GSP, timeout_us).map_err(f)?;
+    trace.phase = 6;
+    switch_to_falcon(h, &GSP, timeout_us).map_err(f)?;
+    trace.phase = 7;
+    h.write32(GSP.base + REG_FALCON_RM, chip_id0).map_err(f)?;
+    trace.phase = 8;
+    run_launch_counted(
+        h,
+        fwsec,
+        &GSP,
+        image_pa,
+        None,
+        None,
+        timeout_us,
+        &mut trace.ops_done,
+    )
+    .map_err(f)?;
+    trace.phase = 9;
+    let scratch = h.read32(VBIOS_SCRATCH_FRTS_ERR).map_err(f)?;
+    let hi = h.read32(PFB_PRI_MMU_WPR2_ADDR_HI).map_err(f)?;
+    let lo = h.read32(PFB_PRI_MMU_WPR2_ADDR_LO).map_err(f)?;
     check_frts_result(scratch, hi, lo, frts_offset).map_err(FwsecRunError::Frts)
 }
 
@@ -346,5 +394,55 @@ mod tests {
         );
         assert!(!s.started);
         assert!(!s.writes.iter().any(|w| w.0 == GSP.falcon2_base + 0x210));
+    }
+
+    #[test]
+    fn the_trace_names_the_phase_and_step_that_timed_out() {
+        // A stuck DMA queue fails at plan step 2 (after DisableCtxReq and the TRANSCFG RMW).
+        let mut s = Soc::healthy();
+        s.dma_stuck = true;
+        let mut t = FwsecTrace::default();
+        let r = run_fwsec_frts_traced(
+            &mut s,
+            &fwsec(),
+            0x1_0000_0000,
+            FRTS,
+            1,
+            DEFAULT_TIMEOUT_US,
+            &mut t,
+        );
+        assert!(matches!(r, Err(FwsecRunError::Falcon(_))));
+        assert_eq!(
+            t,
+            FwsecTrace {
+                phase: 8,
+                ops_done: 2
+            }
+        );
+        // A healthy run ends in phase 9 having completed the whole plan.
+        let mut s = Soc::healthy();
+        let mut t = FwsecTrace::default();
+        run_fwsec_frts_traced(
+            &mut s,
+            &fwsec(),
+            0x1_0000_0000,
+            FRTS,
+            1,
+            DEFAULT_TIMEOUT_US,
+            &mut t,
+        )
+        .unwrap();
+        assert_eq!(t.phase, 9);
+        assert_eq!(t.ops_done, 1061);
+        // A GSP that never halts stops in phase 1, before anything is written.
+        let mut s = Soc::healthy();
+        s.halted_before = false;
+        let mut t = FwsecTrace::default();
+        assert!(
+            run_fwsec_frts_traced(&mut s, &fwsec(), 0, FRTS, 1, DEFAULT_TIMEOUT_US, &mut t)
+                .is_err()
+        );
+        assert_eq!(t.phase, 1);
+        assert!(s.writes.is_empty());
     }
 }

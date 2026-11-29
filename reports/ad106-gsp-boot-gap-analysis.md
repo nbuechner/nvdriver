@@ -206,3 +206,19 @@ What a real run does to the machine, from the reference and from the `gpu_unlock
   `gpu_unlock` boot log is the evidence for that.
 - New `fwsec_stage=2`: read-only probe of the stage-A preconditions (notes `47530010..15`: GSP CPUCTL, GFW PLM,
   GFW_BOOT, WPR2 HI/LO, fuse versions); writes nothing.
+
+## Live results: precondition probe and stage A (first falcon execution)
+
+- **Probe (`fwsec_stage=2`, zero writes):** GSP CPUCTL `0x10` (halted), GFW PLM `0x8b8f` (level-0 readable),
+  GFW_BOOT `0x3ff` (progress `0xff`, completed), WPR2 HI `0`, WPR2 LO `0x1ffffe00` (the value `gpu_unlock`
+  logs after its FLR), fuse versions FWSEC 1 / Booter 1. All stage-A preconditions hold on this card.
+- **Stage A (`fwsec_stage=1`), first run:** FWSEC-FRTS ended with a falcon-level `TIMEOUT` (note
+  `4753000a = 0x00040065`) after ~13.6 s (poll timeouts count iterations of ~3.4 us each, so the nominal 4 s
+  is ~13.6 s), no WPR2 was created (`4753000b = 0`), the reference teardown correctly skipped Booter Unload
+  because WPR2 was down (`4753000c = 1`), WPR2 stayed down (`4753000d = 0`), and the stock driver and gdm
+  were restored without a reboot (no oops, taint unchanged). So: the failure mode is safe and the teardown
+  logic behaves as designed, but FWSEC did not complete and the failing step is unknown.
+- Added `FwsecTrace` (phase + completed plan steps) and note `47530016` = `(phase << 24) | ops_done` so the
+  next run names the step that timed out. Phases: 1 halt wait, 2 GFW/WPR2 reads, 3 pre-reset wait,
+  4 engine reset, 5 scrubbing wait, 6 core switch, 7 FALCON_RM, 8 launch plan (ops_done = index of the failing
+  step), 9 result checks.

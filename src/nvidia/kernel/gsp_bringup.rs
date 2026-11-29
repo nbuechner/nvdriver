@@ -34,7 +34,7 @@ use nv_rs_core::{
             encode_frts_cmd, patch_interface_data, select_hs_signature_offset, CMD_FRTS,
             FRTS_CMD_BYTES, PFB_PRI_MMU_WPR2_ADDR_HI,
         },
-        fwsec_run::{run_fwsec_frts, wpr2_up, FwsecRunError},
+        fwsec_run::{run_fwsec_frts_traced, wpr2_up, FwsecRunError, FwsecTrace},
         gsp_bindata::{
             booter_params, gsp_rm_boot_ucode, prepare_booter_ucode, BootBinContainer, BootFromHs,
             BooterKind,
@@ -97,6 +97,8 @@ const NOTE_GSP_STAGEA_FWSEC: u32 = 0x4753_000a;
 const NOTE_GSP_STAGEA_WPR2_UP: u32 = 0x4753_000b;
 const NOTE_GSP_STAGEA_TEARDOWN: u32 = 0x4753_000c;
 const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
+/// Where FWSEC got to: `(phase << 24) | ops_done` (phases in `FwsecTrace`).
+const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
 /// Boot ucode container: `(bootloader bytes)` or `0x8000_0000 | errno`.
 const NOTE_GSP_BOOTBIN: u32 = 0x4753_000e;
 /// Booter Load/Unload prepared: 1, or `0x8000_0000 | errno`.
@@ -889,13 +891,20 @@ unsafe fn run_stage_a(
     chip_id0: u32,
 ) -> Result<(), i32> {
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_FWSEC, 0xffff_ffff); // about to run
-    let fw = run_fwsec_frts(
+    let mut trace = FwsecTrace::default();
+    let fw = run_fwsec_frts_traced(
         host,
         &bm.fwsec,
         bm.fwsec_pa,
         frts_offset,
         chip_id0,
         DEFAULT_TIMEOUT_US,
+        &mut trace,
+    );
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_STAGEA_TRACE,
+        (trace.phase << 24) | (trace.ops_done & 0x00ff_ffff),
     );
     nv_rs_bringup_note(
         pci,
