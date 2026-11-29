@@ -286,3 +286,19 @@ Same result as run 4 (FWSEC-FRTS ok, Booter Unload `0x29`, WPR2 left up at `0x00
 the script unloaded `nvidia_rs`, reset the function via sysfs (rc 0), reloaded the stock stack and gdm; the stock
 `nvidia` driver bound, nvidia-smi healthy, no reboot or black screen. FLR is the working recovery for a leftover
 WPR2. gpu_unlock was rolled back to 2.0.0 before this run (takes effect at next boot).
+
+## Stage B, first run (FWSEC-FRTS + Booter Load + RISC-V start): Booter Load fails with 0x73
+
+- `47530030 = 0x30020073`: `bootstrap_normal` stopped in Booter Load; Booter halted with `mailbox0 = 0x73`
+  (SEC2 mailbox0 note `47530033 = 0x73`, mailbox1 `0`). FWSEC-FRTS before it worked (WPR2 up, `0x00207e00`).
+- After the failure the GSP falcon registers read `0xbadf5620` (PRI fault: engine not accessible), so the
+  GSP-side snapshot (RISC-V CPUCTL, FALCON_OS, falcon diagnostics) is unusable; GSP mailbox0 read back
+  `0xcbcb1000` = the LibOS args address we programmed, so the earlier steps landed.
+- Teardown: `reset(GSP)` failed (`4753000c = 0x00010065`, a falcon timeout) and WPR2 stayed up
+  (`4753000d = 0x00207e00`); the FLR recovery (`FLR_RECOVERY=1`) restored the stock driver, gdm and
+  nvidia-smi without a reboot.
+- Open: the meaning of Booter error 0x73 (not in the open sources). Suspects, in order: the WPR metadata
+  Booter validates (`GspFwWprMeta` fields: sizes/offsets of the radix3 ELF, bootloader, signature, FRTS and
+  heap layout), the sysmem address passed in mailbox0/1, and the signature/fuse selection for Booter Load.
+  Next step is an offline audit of every `GspFwWprMeta` field against `kgspPopulateWprMeta_TU102` for this
+  card's actual FB size and FRTS offset, before another hardware run.
