@@ -28,7 +28,7 @@ use nv_rs_core::{
     dma::{Backend, Backing, DeviceMapping},
     gpu::{
         chip_arch::{ArchFamily, BootId},
-        booter_run::{teardown, BooterError, UnloadOutcome},
+        booter_run::{bootstrap_normal, teardown, BooterError, BootstrapError, BootstrapPlan, UnloadOutcome},
         falcon_prims::{read_ucode_fuse_version, FalconHost, FuseEngine, DEFAULT_TIMEOUT_US},
         fwsec::{
             encode_frts_cmd, patch_interface_data, select_hs_signature_offset, CMD_FRTS,
@@ -99,6 +99,12 @@ const NOTE_GSP_STAGEA_TEARDOWN: u32 = 0x4753_000c;
 const NOTE_GSP_STAGEA_WPR2_DOWN: u32 = 0x4753_000d;
 /// Where FWSEC got to: `(phase << 24) | ops_done` (phases in `FwsecTrace`).
 const NOTE_GSP_STAGEA_TRACE: u32 = 0x4753_0016;
+/// Stage B: `bootstrap_normal` result (ffffffff = about to run; 0 ok; `0x1000_0000|fwsec code`,
+/// `0x2000_0000|status` falcon, `0x3000_0000|booter code`, `0x4000_0000` RISC-V not ready).
+const NOTE_GSP_STAGEB_BOOT: u32 = 0x4753_0030;
+/// Stage B state after the boot attempt: 31 GSP mailbox0, 32 GSP mailbox1, 33 SEC2 mailbox0,
+/// 34 SEC2 mailbox1, 35 GSP RISC-V CPUCTL, 36 GSP FALCON_OS, 37 WPR2_HI.
+const NOTE_GSP_STAGEB_STATE: u32 = 0x4753_0031;
 /// Falcon state at a FWSEC failure (read-only): DMATRFCMD, IRQSTAT, FBIF_CTL, TRANSCFG(0), DMACTL,
 /// CPUCTL, HWCFG2, and DMATRFCMD again after 20 ms.
 const NOTE_DIAG_BASE: u32 = 0x4753_0017;
@@ -957,7 +963,22 @@ unsafe fn run_stage_a(
     );
     let hi = host.read32(PFB_PRI_MMU_WPR2_ADDR_HI).unwrap_or(0xdead_dead);
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_WPR2_UP, hi);
-    // Always attempt the way back, whatever FWSEC did: a no-op when WPR2 is down.
+    stage_teardown(pci, host, bm, chip_id0);
+    Err(-125) // ECANCELED: an experiment, not a boot
+}
+
+/// The reference way back after a stage: GSP reset + Booter Unload when WPR2 is up, with a note before
+/// and after each step.
+///
+/// # Safety
+/// `host` holds the GPU register lock.
+#[inline(never)]
+unsafe fn stage_teardown(
+    pci: *mut c_void,
+    host: &mut KernelSequencerHost<'_>,
+    bm: &BootMem,
+    chip_id0: u32,
+) {
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_TEARDOWN, 0xffff_ffff);
     let td = teardown(
         host,
@@ -978,7 +999,81 @@ unsafe fn run_stage_a(
     let hi = host.read32(PFB_PRI_MMU_WPR2_ADDR_HI).unwrap_or(0xdead_dead);
     nv_rs_bringup_note(pci, NOTE_GSP_STAGEA_WPR2_DOWN, hi);
     let _ = wpr2_up(hi);
-    Err(-125) // ECANCELED: an experiment, not a boot
+}
+
+fn bootstrap_error_code(e: BootstrapError) -> u32 {
+    match e {
+        BootstrapError::Fwsec(f) => 0x1000_0000 | fwsec_error_code(f),
+        BootstrapError::Falcon(s) => 0x2000_0000 | (s.0 & 0xffff),
+        BootstrapError::Booter(b) => 0x3000_0000 | booter_error_code(b),
+        BootstrapError::NotReady => 0x4000_0000,
+    }
+}
+
+/// Stage B (`fwsec_stage=3`): the real normal-boot front half (`bootstrap_normal`: FWSEC-FRTS, reset
+/// into RISC-V, LibOS args, Booter Load, FALCON_OS, RISC-V check), a state snapshot, then the reference
+/// teardown. No RPCs are exchanged, so the GSP-RM it starts has nothing to talk to; the teardown resets
+/// it. Ends with `-ECANCELED`.
+///
+/// # Safety
+/// `host` holds the GPU register lock; WPR2 is down on entry; `bm` is fully prepared.
+#[inline(never)]
+unsafe fn run_stage_b(
+    pci: *mut c_void,
+    host: &mut KernelSequencerHost<'_>,
+    bm: &BootMem,
+    frts_offset: u64,
+    wpr_meta_pa: u64,
+    chip_id0: u32,
+) -> Result<(), i32> {
+    use nv_rs_core::gpu::falcon_prims::{REG2_RISCV_CPUCTL, REG_FALCON_OS, REG_MAILBOX0, REG_MAILBOX1};
+    use nv_rs_core::gpu::hs_falcon::SEC2 as SEC2_FALCON;
+    let plan = BootstrapPlan {
+        fwsec: &bm.fwsec,
+        fwsec_pa: bm.fwsec_pa,
+        frts_offset,
+        booter_load: &bm.booter_load,
+        booter_load_pa: bm.booter_load_pa,
+        wpr_meta_pa,
+        libos_args_pa: bm.addrs.libos_args,
+        app_version: bm.addrs.app_version,
+        chip_id0,
+        timeout_us: DEFAULT_TIMEOUT_US,
+    };
+    nv_rs_bringup_note(pci, NOTE_GSP_STAGEB_BOOT, 0xffff_ffff);
+    let r = bootstrap_normal(host, &plan);
+    nv_rs_bringup_note(
+        pci,
+        NOTE_GSP_STAGEB_BOOT,
+        match r {
+            Ok(()) => 0,
+            Err(e) => bootstrap_error_code(e),
+        },
+    );
+    let bad = 0xdead_dead;
+    let state = [
+        GSP_FALCON.base + REG_MAILBOX0,
+        GSP_FALCON.base + REG_MAILBOX1,
+        SEC2_FALCON.base + REG_MAILBOX0,
+        SEC2_FALCON.base + REG_MAILBOX1,
+        GSP_FALCON.base + REG2_RISCV_CPUCTL,
+        GSP_FALCON.base + REG_FALCON_OS,
+        PFB_PRI_MMU_WPR2_ADDR_HI,
+    ];
+    let mut i = 0;
+    while i < state.len() {
+        nv_rs_bringup_note(
+            pci,
+            NOTE_GSP_STAGEB_STATE + i as u32,
+            host.read32(state[i]).unwrap_or(bad),
+        );
+        i += 1;
+    }
+    if r.is_err() {
+        post_falcon_diagnostics(pci, host);
+    }
+    stage_teardown(pci, host, bm, chip_id0);
+    Err(-125)
 }
 
 /// `fwsec_stage=2`: reads the registers stage A depends on and posts them. **Writes nothing.**
@@ -1032,6 +1127,7 @@ unsafe fn fwsec_and_booters(
     boot_bin: Option<&[u8]>,
     family: GspFirmwareChipFamily,
     frts_offset: u64,
+    wpr_meta_pa: u64,
     chip_id0: u32,
 ) -> Result<(), i32> {
     let mut host = KernelSequencerHost {
@@ -1065,6 +1161,12 @@ unsafe fn fwsec_and_booters(
             return run_stage_a(pci, &mut host, bm, frts_offset, chip_id0);
         }
         // Stage A requested but not everything is prepared: refuse, touching nothing.
+        return Err(-22);
+    }
+    if nv_rs_fwsec_stage() == 3 {
+        if fwsec.is_ok() && booters_ok && family == GspFirmwareChipFamily::Ad10x {
+            return run_stage_b(pci, &mut host, bm, frts_offset, wpr_meta_pa, chip_id0);
+        }
         return Err(-22);
     }
     Ok(())
@@ -2190,6 +2292,7 @@ pub fn boot_gsp_rm(
                 boot_bin.as_ref().map(|b| b.bytes()),
                 fw_family,
                 state.wpr_meta.frts_offset,
+                wpr_dma.mapping.address,
                 chip_id0,
             )
         }?;

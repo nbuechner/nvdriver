@@ -11,7 +11,7 @@ FIRST_OPEN=${FIRST_OPEN:-0}
 UNLOCK_CHECK=${UNLOCK_CHECK:-0}   # 1: insmod with unlock_ada_tensor=1 (logs whether gpu_unlock persisted)
 EXTRA=""
 [ "$UNLOCK_CHECK" = 1 ] && EXTRA="unlock_ada_tensor=1"
-# FWSEC_STAGE: 2 = read-only precondition probe; 1 = DANGEROUS stage A (FWSEC-FRTS + Booter Unload teardown).
+# FWSEC_STAGE: 2 = read-only probe; 1 = DANGEROUS stage A (FWSEC-FRTS + Booter Unload); 3 = DANGEROUS stage B (+ Booter Load, RISC-V start).
 [ -n "${FWSEC_STAGE:-}" ] && EXTRA="$EXTRA fwsec_stage=$FWSEC_STAGE"
 HUNG=0
 KEEP=0
@@ -86,7 +86,7 @@ if [ "$FIRST_OPEN" = 1 ]; then
     [ "$rc" = 124 ] && HUNG=1
     sleep 3
 fi
-if [ "${FWSEC_STAGE:-0}" = 1 ]; then
+if [ "${FWSEC_STAGE:-0}" = 1 ] || [ "${FWSEC_STAGE:-0}" = 3 ]; then
     sleep 1
     up=$(dmesg | grep 'bringup note 4753000d' | tail -1 | awk '{print $NF}')
     say "stage A: WPR2_ADDR_HI after teardown = ${up:-none}"
