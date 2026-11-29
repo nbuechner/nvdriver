@@ -63,3 +63,20 @@ correct outcome.
 6. Only then, tune polling and handle crash/hang dumps.
 
 Each item should go through the AGENTS.md REA-first loop against the closed driver before more live attempts.
+
+## Corrections and findings (later session)
+
+- **Booter does not come from `ucodes_ga10x.bin`.** The Booter Load/Unload and `GspRmBoot` ucodes are
+  compiled into NVIDIA's kernel module as compressed bindata (`g_bindata_kgspGetBinArchive*_AD102.c`).
+  `ucodes_*.bin` is opaque to the kernel RM: it is mapped with a second radix3 and passed to the GSP in
+  `GSP_ARGUMENTS_CACHED.bindataArgs` (still to do; needs the `nvidia/620.73.04/ucodes_ga10x.bin` file).
+- `tools/extract_gsp_bindata.py` inflates those blobs from the open sources into
+  `gsp_boot_<chip>.bin` (24 entries for AD102, sizes verified); `gsp_bindata.rs` parses it and
+  implements `s_allocateUcodeFromBinArchive` / `s_patchBooterUcodeSignature` for the direct-boot path
+  (DBG/PROD selection, fuse-version signature choice, descriptor fields).
+  `tools/oracle_gsp_booter.py` (independent Python) matches all 16 (kind, DBG/PROD, fuse) images.
+- **gpu_unlock** (the owner's DKMS module, `gpu_unlock.targets=all`) is loaded on this host. It runs at
+  boot while no driver is bound, performs GFW wait, FWSEC-FRTS and a Booter run on this exact AD106,
+  then an FLR, leaving WPR2 down, so `nvidia_rs` starts from the same clean state the reference
+  driver expects. It is not needed to boot `nvidia_rs`. After suspend it re-unlocks only when the bound
+  driver is named `nvidia`.

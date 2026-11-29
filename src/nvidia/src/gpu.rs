@@ -62,6 +62,7 @@ pub mod gr_load_sequence;
 pub mod gr_netlist;
 pub mod gr_unload;
 pub mod gr_zbc;
+pub mod gsp_bindata;
 pub mod gsp_boot;
 pub mod gsp_image;
 pub mod gsp_init_args;
