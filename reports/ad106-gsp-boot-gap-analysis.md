@@ -519,3 +519,20 @@ mailbox0, last mailbox1), which shows whether anything on the GSP side moves.
 - Radix3 (`kgspCreateRadix3`): the level sizes and offsets follow the reference's formulas; for the 18.3 MB image: 4463 data
   pages, 9 level-2 pages, 1 level-1, 1 root = 11 table pages, which is the `0x0009000b` (9 chunks, 11 table pages) our boot
   memory already reports. No discrepancy found there.
+
+## Stage C run 4 (LOGKRNL added, 8 log buffers): GSP still silent
+
+- Same observation: status queue not linked (`47530090 = 7fffffff`), all eight log buffers hold only the self-address
+  dword (`47530080..87 = 1`), GSP mailboxes constant 0, `WPR2_LO = 0x03f3f000` (full WPR2, as stock). Clean FLR recovery.
+- The LOGKRNL omission was a real divergence from 620.73.04 and is now fixed, but it was not the (only) reason for the
+  silence. `_kgspBootGspRm` and `kgspPrepareForBootstrap_TU102` contain no host step we skip (only "RISC-V core enabled").
+- What has now been verified against 620.73.04 or the stock driver's own state: FB size and WPR2 geometry (WPR2 LO/HI equal
+  to stock), Booter Load result, GSP-RM heap size, WPR meta flags, boot ucode variant, scrubber state,
+  `GSP_ARGUMENTS_CACHED` / message-queue args (C oracle), LibOS init args (C oracle, 8 logs + RMARGS), radix3 geometry,
+  PCI bus mastering, no IOMMU/AER events. What is not verified: the content of the boot ucode image and descriptor offsets
+  we hand to Booter (taken from the AD102 bindata), the signature section chosen for AD10x, and the actual bytes in the
+  radix3 pages (only their geometry), none of which the host can read back once the GSP runs.
+- Remaining realistic options: (1) byte-level self-check of the radix3 tables and ELF image as GSP would walk them (offline,
+  from our own DMA buffers), (2) a diagnostic build that leaves the radix3/ELF/signature pages unmodified and compares them
+  with the source after the GSP ran (detects whether the GSP read/wrote them at all, i.e. whether its DMA works),
+  (3) comparing the descriptor/manifest offsets given to Booter with `kgspExecuteBooterLoad`'s use of the WPR meta fields.
