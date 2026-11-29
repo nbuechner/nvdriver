@@ -371,6 +371,26 @@ pub struct FwsecUcodeV3 {
     pub signatures_total_size: u32,
 }
 
+impl FwsecUcodeV3 {
+    /// The boot-from-HS geometry used to launch FWSEC (`hs_falcon::launch_ops`).
+    pub const fn boot_from_hs(&self) -> super::gsp_bindata::BootFromHs {
+        super::gsp_bindata::BootFromHs {
+            size: self.size,
+            code_offset: self.code_offset,
+            imem_size: self.imem_size,
+            imem_pa: self.imem_pa,
+            imem_va: self.imem_va,
+            data_offset: self.data_offset,
+            dmem_size: self.dmem_size,
+            dmem_pa: self.dmem_pa,
+            dmem_va: super::gsp_bindata::FLCN_DMEM_VA_INVALID,
+            hs_sig_dmem_addr: self.hs_sig_dmem_addr,
+            ucode_id: self.ucode_id,
+            engine_id_mask: self.engine_id_mask,
+        }
+    }
+}
+
 /// `s_vbiosFillFlcnUcodeFromDescV3` (geometry and bounds checks; the caller slices the ROM).
 pub fn fill_ucode_from_desc_v3(
     bios_size: u32,

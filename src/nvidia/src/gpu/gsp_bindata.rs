@@ -6,8 +6,11 @@
 //! `request_firmware`; no NVIDIA binary is embedded in this repository.
 //!
 //! [`prepare_booter_ucode`] follows `s_allocateUcodeFromBinArchive` and
-//! `s_patchBooterUcodeSignature` (open-gpu-kernel-modules 620.73.04, `kernel_gsp_booter.c`) for the
-//! direct-boot path used by Turing through Ada (`bBootFromHs == false`).
+//! `s_patchBooterUcodeSignature` (open-gpu-kernel-modules 620.73.04, `kernel_gsp_booter.c`).
+//! The image, descriptor fields and signature patch are shared by both boot types; they differ only in
+//! how the fields are used. Turing and GA100 (`bBootFromHs == false`) use the *direct* fields of
+//! [`BooterUcodeInfo`]; GA102 and newer, **including Ada** (`bBootFromHs == true` in
+//! `kernel_gsp_ga102.c` / `kernel_sec2_ga102.c`), use [`BooterUcodeInfo::boot_from_hs`].
 use nv_rs_abi::NvStatus;
 
 /// Container magic.
@@ -159,6 +162,49 @@ pub struct BooterUcodeInfo {
     pub ucode_id: u32,
     pub engine_id_mask: u32,
     pub sig_index: u32,
+}
+
+/// `FLCN_DMEM_VA_INVALID`.
+pub const FLCN_DMEM_VA_INVALID: u32 = 0xffff_ffff;
+
+/// `KernelGspFlcnUcodeBootFromHs` as filled by `s_allocateUcodeFromBinArchive` when the GSP falcon
+/// has `bBootFromHs` (GA102 and newer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootFromHs {
+    pub size: u32,
+    pub code_offset: u32,
+    pub imem_size: u32,
+    pub imem_pa: u32,
+    pub imem_va: u32,
+    pub data_offset: u32,
+    pub dmem_size: u32,
+    pub dmem_pa: u32,
+    pub dmem_va: u32,
+    pub hs_sig_dmem_addr: u32,
+    pub ucode_id: u32,
+    pub engine_id_mask: u32,
+}
+
+impl BooterUcodeInfo {
+    /// The boot-from-HS view: `codeOffset = imemVa = appCodeOffset`, `imemSize = appCodeSize`,
+    /// `dataOffset = osDataOffset`, `dmemSize = osDataSize`, `hsSigDmemAddr = patchLoc - dataOffset`,
+    /// `imemPa = dmemPa = 0`, `dmemVa` invalid.
+    pub const fn boot_from_hs(&self) -> BootFromHs {
+        BootFromHs {
+            size: self.size,
+            code_offset: self.imem_sec_pa,
+            imem_size: self.imem_sec_size,
+            imem_pa: 0,
+            imem_va: self.imem_sec_pa,
+            data_offset: self.data_offset,
+            dmem_size: self.dmem_size,
+            dmem_pa: 0,
+            dmem_va: FLCN_DMEM_VA_INVALID,
+            hs_sig_dmem_addr: self.hs_sig_dmem_addr,
+            ucode_id: self.ucode_id,
+            engine_id_mask: self.engine_id_mask,
+        }
+    }
 }
 
 /// `s_patchBooterUcodeSignature`: picks signature `numSigs - 1 - fuseVer` (or 0 when there is a
@@ -396,6 +442,32 @@ mod tests {
                 ucode_id: 3,
                 engine_id_mask: 1,
                 sig_index: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn boot_from_hs_view_matches_the_reference_assignments() {
+        let bytes = fake(2);
+        let c = BootBinContainer::parse(&bytes).unwrap();
+        let mut out = std::vec![0u8; 1024];
+        let i = prepare_booter_ucode(&c, BooterKind::Load, false, 0, &mut out).unwrap();
+        // header = { osCode 0/256, osData 512/256, numApps 1, appCode 256/256, appData 256/0 }
+        assert_eq!(
+            i.boot_from_hs(),
+            BootFromHs {
+                size: 1024,
+                code_offset: 256, // appCodeOffset
+                imem_size: 256,   // appCodeSize
+                imem_pa: 0,
+                imem_va: 256,     // appCodeOffset
+                data_offset: 512, // osDataOffset
+                dmem_size: 256,   // osDataSize
+                dmem_pa: 0,
+                dmem_va: FLCN_DMEM_VA_INVALID,
+                hs_sig_dmem_addr: 64u32.wrapping_sub(512), // patchLoc - dataOffset
+                ucode_id: 3,
+                engine_id_mask: 1,
             }
         );
     }

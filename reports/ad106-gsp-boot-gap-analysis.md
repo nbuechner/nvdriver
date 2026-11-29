@@ -112,3 +112,16 @@ Each item should go through the AGENTS.md REA-first loop against the closed driv
   2 signatures (versions 0x3). All 19 fields match `tools/oracle_gsp_vbios.py` (independent Python), and
   agree with gpu_unlock's `version=3`. The ROM is read from the PROM window (BAR0+0x300000), not
   sysfs: sysfs returns only the first image. ROM dumps are device data and are not committed.
+- **Correction (Booter boot type):** earlier text said the Booter *direct* boot path covers "Turing through
+  Ada". It does not: `bBootFromHs` is TRUE for the GSP and SEC2 falcons on GA102 and newer
+  (`kernel_gsp_ga102.c:79`, `kernel_sec2_ga102.c:49`), so Ada uses the boot-from-HS fields, like FWSEC.
+  `BooterUcodeInfo::boot_from_hs()` provides them (`codeOffset = imemVa = appCodeOffset`,
+  `imemSize = appCodeSize`, `dmemVa` invalid, `hsSigDmemAddr = patchLoc - dataOffset`).
+- **HS falcon launch plan ported (offline-verified):** `hs_falcon.rs` follows `kgspExecuteHsFalcon_GA102` /
+  `s_dmaTransfer_GA102`: FBIF TRANSCFG(0) coherent-sysmem/physical, secure IMEM DMA (`0x614`), DMEM DMA
+  (`0x600`, tagged `0x10600`), 256-byte blocks, PKC/BROM parameters (RSA3K), BOOTVEC, mailboxes, start,
+  wait for halt. It emits symbolic ops; the primitives `kflcnReset`, `kflcnDisableCtxReq`,
+  `kflcnStartCpu`, `kflcnWaitForHalt` and the fuse-version read still have to be ported before it can
+  run. `tools/oracle_gsp_hsfalcon.py`: 24/24 register/command values match the real GA102 headers.
+  For this card FWSEC launches with imem 0xf700 (247 blocks) + dmem 0xd80 (14 blocks).
+- **gpu_unlock** on this host was updated to 3.0.0-beta (reboot pending); see the session notes.

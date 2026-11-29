@@ -74,6 +74,7 @@ pub mod gv100_irq_service;
 pub mod gv100_p0_boost;
 pub mod hbm_clock;
 pub mod host_time;
+pub mod hs_falcon;
 pub mod instances;
 pub mod intr_init;
 pub mod intr_table;
